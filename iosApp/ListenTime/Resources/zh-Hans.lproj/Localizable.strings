@@ -1,0 +1,73 @@
+"tab.discover" = "发现";
+"tab.search" = "搜索";
+"tab.account" = "账号";
+
+"common.loading" = "加载中…";
+"common.retry" = "重试";
+"common.cancel" = "取消";
+"common.done" = "完成";
+"common.confirm" = "确认";
+"common.error" = "错误";
+"common.empty" = "暂无内容";
+
+"discover.title" = "听书";
+"discover.channels" = "频道";
+"discover.more" = "更多";
+
+"search.title" = "搜索";
+"search.placeholder" = "搜索专辑、声音或主播";
+"search.hot_words" = "热搜";
+"search.kind.album" = "专辑";
+"search.kind.track" = "声音";
+"search.kind.anchor" = "主播";
+
+"album.episodes" = "节目列表";
+"album.sort.asc" = "正序";
+"album.sort.desc" = "倒序";
+"album.resume" = "继续收听";
+"album.play_first" = "开始播放";
+"album.paid" = "听时";
+"album.load_more" = "加载更多节目";
+"album.skip_applied" = "跳过片头 %d 秒 / 片尾 %d 秒";
+
+"player.title" = "正在播放";
+"player.speed" = "倍速";
+"player.timer" = "定时关闭";
+"player.timer.off" = "关闭";
+"player.timer.minutes" = "%d 分钟";
+"player.queue" = "播放列表";
+"player.transcript" = "文稿";
+"player.transcript.empty" = "当前节目暂无官方文稿。";
+"player.resolving" = "正在解析音频…";
+"player.error.login_required" = "该节目需要登录后收听。";
+"player.error.login_expired" = "登录已过期，请前往「账号」页重新登录。";
+"player.error.insufficient_quota" = "听时余额不足，请前往「账号」页领取听时。";
+
+"account.title" = "账号";
+"account.accounts" = "已登录账号";
+"account.empty" = "尚未登录账号。登录后可收听付费节目并管理听时余额。";
+"account.add_sms" = "手机号验证码登录";
+"account.add_cookie" = "导入 Cookie / JSON";
+"account.primary" = "主账号";
+"account.expired" = "已过期";
+"account.reward_paused" = "领取已暂停";
+"account.remaining" = "剩余听时：%@";
+"account.refresh" = "刷新余额";
+"account.claim" = "领取听时";
+"account.set_primary" = "设为主账号";
+"account.remove" = "移除账号";
+"account.auto_claim" = "自动领取听时";
+"account.unavailable" = "无法解锁本地账号存储，已保留原有凭据以防丢失。";
+
+"login.sms.title" = "短信登录";
+"login.sms.phone" = "手机号";
+"login.sms.code" = "短信验证码";
+"login.sms.send" = "获取验证码";
+"login.sms.resend" = "重发 (%ds)";
+"login.sms.submit" = "验证并登录";
+"login.captcha.title" = "安全验证";
+"login.captcha.failed" = "验证码加载失败，请重试。";
+
+"login.cookie.title" = "导入凭据";
+"login.cookie.hint" = "粘贴抓取的 Cookie 或包含 token 与 device_id 的 JSON";
+"login.cookie.submit" = "导入";

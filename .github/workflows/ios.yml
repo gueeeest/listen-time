@@ -1,0 +1,106 @@
+name: iOS CI
+
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - 'core/model/**'
+      - 'core/account/**'
+      - 'core/protocol/**'
+      - 'shared/ios/**'
+      - 'iosApp/**'
+      - 'gradle/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'core/model/**'
+      - 'core/account/**'
+      - 'core/protocol/**'
+      - 'shared/ios/**'
+      - 'iosApp/**'
+      - 'gradle/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kmp-and-ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Run KMP JVM and iOS Simulator unit tests
+        run: >
+          ./gradlew
+          checkUiText
+          :core:model:jvmTest :core:account:jvmTest :core:protocol:jvmTest
+          :core:model:iosSimulatorArm64Test :core:account:iosSimulatorArm64Test :core:protocol:iosSimulatorArm64Test
+
+      - name: Build Release ListenTimeCore XCFramework
+        run: ./gradlew :shared:ios:assembleListenTimeCoreReleaseXCFramework
+
+      - name: Stage XCFramework for iosApp
+        run: |
+          rm -rf iosApp/Frameworks
+          mkdir -p iosApp/Frameworks
+          cp -R shared/ios/build/XCFrameworks/release/ListenTimeCore.xcframework iosApp/Frameworks/
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: iosApp
+        run: xcodegen generate
+
+      - name: Build unsigned arm64 iOS device app and package IPA
+        working-directory: iosApp
+        run: |
+          xcodebuild \
+            -project ListenTime.xcodeproj \
+            -scheme ListenTime \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/ListenTime.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/Info.plist"
+
+          rm -rf build/Payload build/ListenTime-unsigned.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          (cd build && zip -qry ListenTime-unsigned.ipa Payload)
+          ls -lh build/ListenTime-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ListenTime-iOS-unsigned-ipa
+          path: iosApp/build/ListenTime-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error

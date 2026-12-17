@@ -54,3 +54,10 @@ AGENTS.md
 
 # Reference sources checked against, never committed
 /reference/
+
+# iOS generated project & build artifacts
+iosApp/ListenTime.xcodeproj/
+iosApp/Frameworks/
+iosApp/build/
+*.xcuserstate
+*.ipa

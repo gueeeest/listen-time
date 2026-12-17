@@ -1,0 +1,73 @@
+"tab.discover" = "Discover";
+"tab.search" = "Search";
+"tab.account" = "Account";
+
+"common.loading" = "Loading...";
+"common.retry" = "Retry";
+"common.cancel" = "Cancel";
+"common.done" = "Done";
+"common.confirm" = "Confirm";
+"common.error" = "Error";
+"common.empty" = "Nothing here yet";
+
+"discover.title" = "Audiobooks";
+"discover.channels" = "Channels";
+"discover.more" = "More";
+
+"search.title" = "Search";
+"search.placeholder" = "Search albums, episodes, hosts";
+"search.hot_words" = "Trending";
+"search.kind.album" = "Albums";
+"search.kind.track" = "Episodes";
+"search.kind.anchor" = "Hosts";
+
+"album.episodes" = "Episodes";
+"album.sort.asc" = "Oldest first";
+"album.sort.desc" = "Newest first";
+"album.resume" = "Resume";
+"album.play_first" = "Play";
+"album.paid" = "VIP";
+"album.load_more" = "Load more episodes";
+"album.skip_applied" = "Skip intro %ds / outro %ds";
+
+"player.title" = "Now Playing";
+"player.speed" = "Speed";
+"player.timer" = "Sleep Timer";
+"player.timer.off" = "Off";
+"player.timer.minutes" = "%d min";
+"player.queue" = "Up Next";
+"player.transcript" = "Transcript";
+"player.transcript.empty" = "No transcript available for this episode.";
+"player.resolving" = "Resolving audio...";
+"player.error.login_required" = "Sign in to listen to this episode.";
+"player.error.login_expired" = "Login expired. Renew your account in Account tab.";
+"player.error.insufficient_quota" = "Listening time exhausted. Claim more time in Account tab.";
+
+"account.title" = "Account";
+"account.accounts" = "Accounts";
+"account.empty" = "No account signed in. Sign in for listening time and synced progress.";
+"account.add_sms" = "Sign in with SMS";
+"account.add_cookie" = "Import Cookie / JSON";
+"account.primary" = "Primary";
+"account.expired" = "Expired";
+"account.reward_paused" = "Claim Paused";
+"account.remaining" = "Remaining: %@";
+"account.refresh" = "Refresh Quota";
+"account.claim" = "Claim Time";
+"account.set_primary" = "Set as Primary";
+"account.remove" = "Remove";
+"account.auto_claim" = "Auto-claim listening time";
+"account.unavailable" = "Account storage could not be unlocked. Existing credentials were preserved.";
+
+"login.sms.title" = "SMS Sign In";
+"login.sms.phone" = "Phone number";
+"login.sms.code" = "Verification code";
+"login.sms.send" = "Send Code";
+"login.sms.resend" = "Resend (%ds)";
+"login.sms.submit" = "Verify & Sign In";
+"login.captcha.title" = "Security Verification";
+"login.captcha.failed" = "Verification failed to load. Please retry.";
+
+"login.cookie.title" = "Import Cookie";
+"login.cookie.hint" = "Paste captured Cookie header or JSON containing token and device_id";
+"login.cookie.submit" = "Import";
