@@ -1,6 +1,6 @@
 package io.github.marckuku.listentime.core.protocol
 
-private val SchemePattern = Regex("([A-Za-z][A-Za-z0-9+.\\-]*):(.*)", RegexOption.DOT_MATCHES_ALL)
+private val SchemePattern = Regex("([A-Za-z][A-Za-z0-9+.\\-]*):([\\s\\S]*)")
 private const val HexDigits = "0123456789ABCDEF"
 
 /** An `http(s)://host[:port]` origin, normalised the way Dart's [Uri] writes it back out. */

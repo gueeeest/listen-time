@@ -4,6 +4,7 @@ import io.github.marckuku.listentime.core.model.Album
 import io.github.marckuku.listentime.core.model.Credentials
 import io.github.marckuku.listentime.core.model.Track
 import io.github.marckuku.listentime.core.model.XmlyException
+import io.github.marckuku.listentime.core.model.currentTimeMillis
 import io.github.marckuku.listentime.core.model.xmlyIdentifier
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -32,7 +33,7 @@ data class UpdatesPage(val items: List<UpdatedTrack>, val hasMore: Boolean, val 
  * confirmed it. Membership is read one page at a time through [favoriteIdPage] and [subscriptionIdPage]; the caller
  * decides how far to read.
  */
-class XmlyLibrary(private val http: XmlyHttp, private val clock: () -> Long = System::currentTimeMillis) {
+class XmlyLibrary(private val http: XmlyHttp, private val clock: () -> Long = ::currentTimeMillis) {
     private val reader = Reader("invalid_library")
 
     /** 收藏 a track. The album is required because the server files the track under it. */

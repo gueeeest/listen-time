@@ -185,7 +185,7 @@ class XmlyHistory(private val http: XmlyHttp, private val clock: () -> Long = ::
         val payload = buildString {
             for ((name, value) in parameters) append(name).append('=').append(value).append('&')
             append(SignatureMaterial)
-            for (index in indices) if (this[index] in 'A'..'Z') setCharAt(index, this[index] + 32)
+            for (index in indices) if (this[index] in 'A'..'Z') this[index] = this[index] + 32
         }
         return md5Hex(payload)
     }

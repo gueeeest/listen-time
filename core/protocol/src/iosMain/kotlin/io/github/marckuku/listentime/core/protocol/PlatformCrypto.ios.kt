@@ -6,6 +6,7 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.CoreCrypto.CCCrypt
@@ -146,7 +147,7 @@ internal actual fun rsaPkcs1Encrypt(data: ByteArray, modulusHex: String, exponen
         CFDictionarySetValue(attributes, kSecAttrKeyType, kSecAttrKeyTypeRSA)
         CFDictionarySetValue(attributes, kSecAttrKeyClass, kSecAttrKeyClassPublic)
 
-        val keyDataRef = CFBridgingRetain(derKey.toNSData()) as CFDataRef
+        val keyDataRef: CFDataRef = checkNotNull(CFBridgingRetain(derKey.toNSData())).reinterpret()
         val secKey = try {
             memScoped {
                 val errorRef = alloc<CFErrorRefVar>()
@@ -162,7 +163,7 @@ internal actual fun rsaPkcs1Encrypt(data: ByteArray, modulusHex: String, exponen
         }
 
         try {
-            val plainRef = CFBridgingRetain(data.toNSData()) as CFDataRef
+            val plainRef: CFDataRef = checkNotNull(CFBridgingRetain(data.toNSData())).reinterpret()
             try {
                 memScoped {
                     val errorRef = alloc<CFErrorRefVar>()

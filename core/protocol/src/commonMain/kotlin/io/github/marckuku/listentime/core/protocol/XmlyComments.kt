@@ -2,6 +2,7 @@ package io.github.marckuku.listentime.core.protocol
 
 import io.github.marckuku.listentime.core.model.Credentials
 import io.github.marckuku.listentime.core.model.XmlyException
+import io.github.marckuku.listentime.core.model.currentTimeMillis
 import io.github.marckuku.listentime.core.model.dartTrim
 import io.github.marckuku.listentime.core.model.xmlyIdentifier
 import kotlinx.serialization.json.JsonElement
@@ -31,7 +32,7 @@ data class TrackCommentPage(val items: List<TrackComment>, val page: Int, val ha
  * A track's comments. Reading works without an account; posting, liking and deleting need one. A write returns only once
  * the server has confirmed it, so the caller can show the new state without guessing.
  */
-class XmlyComments(private val http: XmlyHttp, private val clock: () -> Long = System::currentTimeMillis) {
+class XmlyComments(private val http: XmlyHttp, private val clock: () -> Long = ::currentTimeMillis) {
     private val reader = Reader("invalid_comments")
 
     suspend fun load(trackId: String, page: Int, credentials: Credentials?): TrackCommentPage {
