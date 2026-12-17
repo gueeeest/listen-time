@@ -8,6 +8,7 @@ import io.github.marckuku.listentime.core.model.MusicItem
 import io.github.marckuku.listentime.core.model.Track
 import io.github.marckuku.listentime.core.model.XmlyException
 import io.github.marckuku.listentime.core.protocol.XmlyPlayback
+import io.github.marckuku.listentime.core.protocol.url
 import io.github.marckuku.listentime.core.protocol.validatePlaybackUrl
 import java.io.ByteArrayOutputStream
 import java.io.File
