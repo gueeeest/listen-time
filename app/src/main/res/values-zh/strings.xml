@@ -515,6 +515,18 @@
     <plurals name="music_search_result_count">
         <item quantity="other">共 %d 条结果</item>
     </plurals>
+    <plurals name="music_search_source_count">
+        <item quantity="other">%d 个源</item>
+    </plurals>
+    <string name="music_search_all_capsule">全部 · %1$d 个源</string>
+    <string name="music_search_all_title">全部（聚合）</string>
+    <string name="music_search_scope">范围</string>
+    <string name="music_search_scope_title">聚合搜索范围</string>
+    <string name="music_search_scope_selected">已选 %1$d / %2$d 个来源</string>
+    <string name="music_search_scope_all">全选</string>
+    <string name="music_search_scope_top5">仅前 5 个</string>
+    <string name="music_search_scope_apply">应用（%1$d 个来源）</string>
+    <string name="music_empty_resolvers_only">已有播放解析，还需导入曲库插件才能搜索与浏览</string>
     <string name="plugins_title">插件</string>
     <string name="plugins_empty">还没有插件</string>
     <string name="plugin_sort">排序</string>
@@ -551,7 +563,52 @@
     <string name="plugin_fail_lower">已安装更新的版本</string>
     <string name="plugin_fail_link">不支持这个链接</string>
     <string name="plugin_fail_network">下载失败</string>
+    <string name="plugin_fail_desktop_only">该插件仅含桌面端扩展，不包含音乐来源</string>
+    <string name="plugin_fail_protocol_disabled">该来源格式已在音乐设置中停用</string>
     <string name="plugin_fail_unknown">处理失败</string>
+    <string name="plugin_protocol_musicfree">MusicFree</string>
+    <string name="plugin_protocol_lx">洛雪</string>
+    <string name="plugin_protocol_ceru">澜音</string>
+    <string name="plugin_protocol_lx_title">洛雪音源</string>
+    <string name="plugin_protocol_ceru_title">澜音插件</string>
+    <string name="plugin_protocol_musicfree_desc">搜索、歌单、榜单与播放</string>
+    <string name="plugin_protocol_lx_desc">高音质播放解析来源</string>
+    <string name="plugin_protocol_ceru_desc">兼容澜音 v2 / v3 曲库与解析插件</string>
+    <string name="plugin_protocol_paused">格式已停用</string>
+    <string name="plugin_has_update">有更新</string>
+    <string name="plugin_filter_all">全部 %1$d</string>
+    <string name="plugin_filter_catalog">曲库 %1$d</string>
+    <string name="plugin_filter_resolver">解析 %1$d</string>
+    <string name="plugin_section_catalog">曲库来源</string>
+    <string name="plugin_section_resolver">播放解析</string>
+    <plurals name="plugin_resolver_platforms_count">
+        <item quantity="other">播放解析 · 支持 %1$d 个平台</item>
+    </plurals>
+    <string name="plugin_resolver_routing">播放解析</string>
+    <string name="plugin_resolver_default">默认解析源</string>
+    <string name="plugin_resolver_default_desc">支持的平台优先使用该解析源</string>
+    <string name="plugin_resolver_fallback">解析失败时自动回退</string>
+    <string name="plugin_resolver_fallback_desc">依次尝试备用解析源，最后回退原曲库自带解析</string>
+    <string name="plugin_resolver_cross_source">跨平台智能换源</string>
+    <string name="plugin_resolver_cross_source_desc">无法播放或仅试听时从其他音源匹配完整版</string>
+    <string name="plugin_resolver_per_platform">按平台单独指定</string>
+    <string name="plugin_resolver_route_default">跟随默认</string>
+    <string name="plugin_resolver_route_default_with">跟随默认（%1$s）</string>
+    <string name="plugin_resolver_route_auto">自动（按顺序）</string>
+    <string name="plugin_resolver_route_own">仅用原来源</string>
+    <string name="plugin_resolver_source_tagged">%1$s（%2$s）</string>
+    <string name="plugin_resolver_no_catalog">暂无对应曲库</string>
+    <string name="music_platform_wy">网易云</string>
+    <string name="music_platform_tx">QQ音乐</string>
+    <string name="music_platform_kg">酷狗音乐</string>
+    <string name="music_platform_kw">酷我音乐</string>
+    <string name="music_platform_mg">咪咕音乐</string>
+    <string name="music_platform_qs">汽水音乐</string>
+    <string name="music_platform_bili">B站</string>
+    <string name="music_platform_yt">YouTube</string>
+    <string name="music_platform_bd">千千音乐</string>
+    <string name="music_platform_xm">虾米音乐</string>
+    <string name="music_platform_maoer">猫耳FM</string>
     <string name="subscription_add">添加订阅</string>
     <string name="subscription_name">名称</string>
     <string name="subscription_empty">还没有订阅</string>
@@ -585,6 +642,13 @@
     <string name="downloads_queued">已加入下载</string>
     <string name="downloads_downloading_percent">下载中 %1$d%%</string>
     <string name="music_source_value">来源：%1$s</string>
+    <string name="music_cross_source_value">换源：%1$s</string>
+    <string name="music_resolver_value">解析：%1$s</string>
+    <string name="music_source_sheet_title">曲目来源与解析</string>
+    <string name="music_source_catalog_label">曲库来源</string>
+    <string name="music_source_switch_resolver">切换播放解析</string>
+    <string name="music_resolver_switched">已切换解析源并重新加载</string>
+    <string name="music_resolver_failed">该解析源暂无此曲，已保持当前播放</string>
     <string name="music_mode_queue">列表循环</string>
     <string name="music_mode_single">单曲循环</string>
     <string name="music_mode_shuffle">随机播放</string>
@@ -1164,6 +1228,7 @@
 
     <!-- UI v4.0 Music, Book, Appearance, Backup, Downloads -->
     <string name="settings_music_section_sources">插件与来源</string>
+    <string name="settings_music_section_protocols">兼容来源</string>
     <string name="settings_music_section_quality">音质偏好</string>
     <string name="music_play_quality_hint">单曲页可临时覆盖</string>
     <string name="music_download_quality_hint">离线保存时使用</string>

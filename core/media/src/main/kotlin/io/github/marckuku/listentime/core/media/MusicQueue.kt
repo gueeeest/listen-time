@@ -36,14 +36,38 @@ enum class MusicPlayMode(val key: String) {
 }
 
 /** Where a song plays from: a link with the headers it needs (user agent included), or a downloaded file. */
-data class ResolvedSong(val url: String, val headers: Map<String, String> = emptyMap(), val localFile: File? = null,
+data class ResolvedSong(
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val localFile: File? = null,
     /** The whole song is on disk already: it plays from there and needs no link. */
-    val cached: Boolean = false)
+    val cached: Boolean = false,
+    /** External resolver plugin that provided this link, null when played by the song's own plugin. */
+    val resolverPlatform: String? = null,
+    val resolverName: String? = null,
+    /** True when resolved via cross-source smart matching on another enabled catalog. */
+    val isCrossSource: Boolean = false,
+)
 
 /** Finds a song's source in one quality. Implemented by the app with the plugins, so playback does not know them. */
 fun interface SongSourceResolver {
     /** Null when the song has no source in [quality]. */
     suspend fun resolve(song: MusicItem, quality: MusicQuality): ResolvedSong?
+}
+
+/** Finds a song's best source across [qualities] (resolver-first, quality-order-second). */
+fun interface SongBestSourceResolver {
+    suspend fun resolveBest(song: MusicItem, qualities: List<MusicQuality>): Pair<MusicQuality, ResolvedSong>?
+}
+
+/** Attempt-aware source resolver that skips previously failed URLs/scopes for stream-level failover. */
+fun interface SongAttemptResolver {
+    suspend fun resolveAttempt(
+        song: MusicItem,
+        qualities: List<MusicQuality>,
+        failedUrls: Set<String>,
+        failedScopes: Set<String>,
+    ): Pair<MusicQuality, ResolvedSong>?
 }
 
 /** MusicFree's `getMusicInfo`: the song with what its plugin adds once it plays, such as a larger cover. */
@@ -67,6 +91,9 @@ data class MusicPlaybackState(
     /** The quality the song plays in, once a source was found. */
     val quality: MusicQuality? = null,
     val errorCode: String? = null,
+    val resolverPlatform: String? = null,
+    val resolverName: String? = null,
+    val isCrossSource: Boolean = false,
 )
 
 /**

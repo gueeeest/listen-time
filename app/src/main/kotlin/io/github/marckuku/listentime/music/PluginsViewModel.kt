@@ -18,7 +18,10 @@ import io.github.marckuku.listentime.core.plugin.InstallProgress
 import io.github.marckuku.listentime.core.plugin.InstallResult
 import io.github.marckuku.listentime.core.plugin.InstalledPlugin
 import io.github.marckuku.listentime.core.plugin.PluginManager
+import io.github.marckuku.listentime.core.plugin.PluginProtocol
 import io.github.marckuku.listentime.core.plugin.PluginSubscription
+import io.github.marckuku.listentime.core.plugin.ProtocolSettings
+import io.github.marckuku.listentime.core.plugin.ResolverConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -29,6 +32,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Sentinel source key representing aggregate search across multiple enabled catalog plugins. */
+const val AggregateSearchSource = "__all__"
 
 /** What the 插件 page reports once an action finishes. */
 sealed interface PluginEvent {
@@ -51,6 +57,8 @@ data class InstallJob(
 class PluginsViewModel(private val app: XmApplication, private val manager: PluginManager) : ViewModel() {
     val plugins: StateFlow<List<InstalledPlugin>?> = manager.plugins
     val subscriptions: StateFlow<List<PluginSubscription>> = manager.subscriptions
+    val protocolSettings: StateFlow<ProtocolSettings> = manager.protocolSettings
+    val resolverConfig: StateFlow<ResolverConfig> = manager.resolverConfig
 
     /** The running install or update, or the results waiting to be read; a second one waits for this one to end. */
     var job by mutableStateOf<InstallJob?>(null)
@@ -68,12 +76,35 @@ class PluginsViewModel(private val app: XmApplication, private val manager: Plug
     private val preferences = app.getSharedPreferences("music", Context.MODE_PRIVATE)
     private val mutableSource = MutableStateFlow(preferences.getString(SourceKey, null))
 
-    /** The plugin 推荐 and 榜单 were last shown from. */
+    /** The plugin 推荐 and 榜单 were last shown from (decoupled from search). */
     val source: StateFlow<String?> = mutableSource.asStateFlow()
+
+    private val mutableSearchSource = MutableStateFlow(preferences.getString(SearchSourceKey, AggregateSearchSource) ?: AggregateSearchSource)
+
+    /** The source chosen in 音乐搜索: [AggregateSearchSource] or a single plugin's `platform`. */
+    val searchSource: StateFlow<String> = mutableSearchSource.asStateFlow()
+
+    private val mutableAggregateScope = MutableStateFlow<Set<String>?>(
+        if (preferences.contains(AggregateScopeKey)) preferences.getStringSet(AggregateScopeKey, emptySet())?.toSet() else null,
+    )
+
+    /** Explicitly chosen platforms for aggregate search; null means auto-selecting the first enabled searchable sources. */
+    val aggregateScope: StateFlow<Set<String>?> = mutableAggregateScope.asStateFlow()
 
     fun selectSource(platform: String) {
         mutableSource.value = platform
         preferences.edit().putString(SourceKey, platform).apply()
+    }
+
+    fun selectSearchSource(sourceKey: String) {
+        mutableSearchSource.value = sourceKey
+        preferences.edit().putString(SearchSourceKey, sourceKey).apply()
+    }
+
+    fun setAggregateScope(platforms: Set<String>) {
+        val copy = platforms.toSet()
+        mutableAggregateScope.value = copy
+        preferences.edit().putStringSet(AggregateScopeKey, HashSet(copy)).apply()
     }
 
     fun installFiles(uris: List<Uri>) = work(update = false) { progress ->
@@ -130,6 +161,14 @@ class PluginsViewModel(private val app: XmApplication, private val manager: Plug
         viewModelScope.launch { manager.setAlternative(platform, alternative) }
     }
 
+    fun setProtocolEnabled(protocol: PluginProtocol, enabled: Boolean) {
+        viewModelScope.launch { manager.setProtocolEnabled(protocol, enabled) }
+    }
+
+    fun setResolverConfig(change: (ResolverConfig) -> ResolverConfig) {
+        viewModelScope.launch { manager.setResolverConfig(change) }
+    }
+
     fun reorder(platforms: List<String>) {
         viewModelScope.launch { manager.reorder(platforms) }
     }
@@ -156,11 +195,9 @@ class PluginsViewModel(private val app: XmApplication, private val manager: Plug
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                // A plugin that fails half way is reported like any other failure; it must not take the app down.
                 results = listOf(InstallResult.Failed(InstallFailure.Unknown, job?.current ?: ""))
             } finally {
                 val list = results.orEmpty()
-                // One result fits in a snackbar; so do the results of a job whose sheet the user hid.
                 val quiet = hidden || list.size <= 1
                 job = if (quiet || results == null) null else job?.copy(done = list.size, total = list.size, current = null, results = list)
                 if (quiet && list.isNotEmpty()) mutableEvents.trySend(PluginEvent.Results(list))
@@ -178,6 +215,8 @@ class PluginsViewModel(private val app: XmApplication, private val manager: Plug
 
     companion object {
         private const val SourceKey = "source"
+        private const val SearchSourceKey = "search_source"
+        private const val AggregateScopeKey = "aggregate_scope"
 
         fun factory(app: XmApplication) = viewModelFactory { initializer { PluginsViewModel(app, app.plugins) } }
     }
@@ -187,8 +226,8 @@ class PluginsViewModel(private val app: XmApplication, private val manager: Plug
 fun installMessage(res: Resources, results: List<InstallResult>): String? {
     if (results.isEmpty()) return null
     if (results.size == 1) return when (val result = results.single()) {
-        is InstallResult.Installed -> res.getString(R.string.plugin_installed, result.platform)
-        is InstallResult.AlreadyInstalled -> res.getString(R.string.plugin_already, result.platform)
+        is InstallResult.Installed -> res.getString(R.string.plugin_installed, result.displayName)
+        is InstallResult.AlreadyInstalled -> res.getString(R.string.plugin_already, result.displayName)
         is InstallResult.Failed -> res.getString(failureText(result.reason))
     }
     return installSummary(res, results)
@@ -204,5 +243,7 @@ fun failureText(reason: InstallFailure) = when (reason) {
     InstallFailure.LowerVersion -> R.string.plugin_fail_lower
     InstallFailure.BadLink -> R.string.plugin_fail_link
     InstallFailure.Network -> R.string.plugin_fail_network
+    InstallFailure.UnsupportedDesktop -> R.string.plugin_fail_desktop_only
+    InstallFailure.ProtocolDisabled -> R.string.plugin_fail_protocol_disabled
     InstallFailure.Unknown -> R.string.plugin_fail_unknown
 }

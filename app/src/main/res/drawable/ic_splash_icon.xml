@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Rounded-square launcher tile sized inside Android 12+ 192dp circular splash safe zone -->
+    <path
+        android:fillColor="@color/launcher_background"
+        android:pathData="M106,70 L182,70 A36,36 0 0,1 218,106 L218,182 A36,36 0 0,1 182,218 L106,218 A36,36 0 0,1 70,182 L70,106 A36,36 0 0,1 106,70 Z" />
+    <group
+        android:translateX="70"
+        android:translateY="70"
+        android:scaleX="1.48"
+        android:scaleY="1.48">
+        <path
+            android:pathData="M15 64 C34 57 53 26 41 22 C31 19 20 71 34 74 Q47 78 61 45 L67 29 C62 43 47 76 62 76 Q70 76 82 58"
+            android:strokeColor="#153D30"
+            android:strokeWidth="8.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M51 43 L80 40"
+            android:strokeColor="#153D30"
+            android:strokeWidth="7.3"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

@@ -12,6 +12,7 @@ import io.github.marckuku.listentime.core.model.MusicSheet
 import io.github.marckuku.listentime.core.model.PluginMedia
 import io.github.marckuku.listentime.core.plugin.MusicCatalog
 import io.github.marckuku.listentime.core.plugin.PluginPage
+import io.github.marckuku.listentime.core.plugin.isVirtual
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
@@ -181,7 +182,13 @@ class MusicDetailViewModel(
             MusicDetailKind.Sheet -> catalog.sheetDetail(item as MusicSheet, page).also { if (page <= 1) describe(it.item) }.songs
             MusicDetailKind.TopList -> catalog.topListDetail(item as MusicSheet, page).also { if (page <= 1) describe(it.item) }.songs
             MusicDetailKind.Album -> catalog.albumDetail(item as MusicAlbum, page).also { if (page <= 1) describe(it.item) }.songs
-            MusicDetailKind.Artist -> catalog.artistSongs(item as MusicArtist, page)
+            MusicDetailKind.Artist -> catalog.artistSongs(item as MusicArtist, page).also { result ->
+                if (page <= 1 && item.isVirtual && item.avatar.isNullOrBlank()) {
+                    result.items.firstOrNull { !it.artwork.isNullOrBlank() }?.artwork?.let { cover ->
+                        describe(item.copy(avatar = cover))
+                    }
+                }
+            }
         }
     }
 

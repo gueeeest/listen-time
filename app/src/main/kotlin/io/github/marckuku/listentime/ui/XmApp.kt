@@ -176,7 +176,14 @@ fun XmApp(
         libraryActions = application.libraryActions, comments = application.commentActions,
         plugins = plugins, musicBrowse = musicBrowse, musicPage = musicPage, musicLookupPage = musicLookupPage, musicSearch = musicSearch,
         musicPlayer = remember(application) {
-            MusicPlayerDeps(application.music, application.musicLyrics, application.musicCatalog, application.musicLibrary)
+            MusicPlayerDeps(
+                application.music,
+                application.musicLyrics,
+                application.musicCatalog,
+                application.musicLibrary,
+                application.musicSources,
+                application.plugins,
+            )
         },
         arbiter = remember(application) { application.arbiter },
         bookManager = application.books,
@@ -465,7 +472,10 @@ internal fun XmAppContent(
             CompositionLocalProvider(LocalDockHeight provides dockHeight) { entry.Content() }
         }
     }
-    CompositionLocalProvider(LocalBookCoverRegistry provides bookCoverRegistry) {
+    CompositionLocalProvider(
+        LocalBookCoverRegistry provides bookCoverRegistry,
+        io.github.marckuku.listentime.ui.components.LocalMusicLookup provides ::openLookup,
+    ) {
     Box(Modifier.fillMaxSize()) {
     NavigationSuiteScaffold(
         state = suite,
@@ -562,10 +572,22 @@ internal fun XmAppContent(
                     entry<AppRoute.MusicSearch> {
                         Surface(Modifier.fillMaxSize()) {
                             if (musicSearch != null) {
-                                MusicSearchScreen(musicSearch, plugins?.plugins?.collectAsStateWithLifecycle()?.value.orEmpty(), { navigator.pop() },
-                                    onOpen = ::openMusic, onPlay = { musicPlayer?.playback?.playNow(it, MusicPlaySource(MusicPlaySource.Type.Search)) },
-                                    onPlayNext = { musicPlayer?.playback?.addNext(it) }, playingKey = playingSong?.key,
-                                    source = plugins?.source?.collectAsStateWithLifecycle()?.value, onSource = { plugins?.selectSource(it) })
+                                val searchSource = plugins?.searchSource?.collectAsStateWithLifecycle()?.value
+                                    ?: io.github.marckuku.listentime.music.AggregateSearchSource
+                                val aggregateScope = plugins?.aggregateScope?.collectAsStateWithLifecycle()?.value
+                                MusicSearchScreen(
+                                    viewModel = musicSearch,
+                                    plugins = plugins?.plugins?.collectAsStateWithLifecycle()?.value.orEmpty(),
+                                    onBack = { navigator.pop() },
+                                    onOpen = ::openMusic,
+                                    onPlay = { musicPlayer?.playback?.playNow(it, MusicPlaySource(MusicPlaySource.Type.Search)) },
+                                    onPlayNext = { musicPlayer?.playback?.addNext(it) },
+                                    playingKey = playingSong?.key,
+                                    source = searchSource,
+                                    onSource = { plugins?.selectSearchSource(it) },
+                                    aggregateScope = aggregateScope,
+                                    onAggregateScope = { plugins?.setAggregateScope(it) },
+                                )
                             }
                         }
                     }
@@ -692,9 +714,18 @@ internal fun XmAppContent(
                     }
                     entry<AppRoute.MusicSettings> {
                         val app = LocalContext.current.applicationContext as XmApplication
+                        val protocolSettings = plugins?.protocolSettings?.collectAsStateWithLifecycle()?.value
+                            ?: io.github.marckuku.listentime.core.plugin.ProtocolSettings()
                         Surface(Modifier.fillMaxSize()) {
-                            MusicSettingsPage(installedPlugins.count { it.enabled }, app.musicQuality, app.musicMediaCache,
-                                { navigator.push(AppRoute.Plugins) }) { navigator.pop() }
+                            MusicSettingsPage(
+                                pluginCount = installedPlugins.count { it.enabled },
+                                quality = app.musicQuality,
+                                cache = app.musicMediaCache,
+                                onPlugins = { navigator.push(AppRoute.Plugins) },
+                                protocols = protocolSettings,
+                                onProtocolToggle = plugins?.let { vm -> { protocol, enabled -> vm.setProtocolEnabled(protocol, enabled) } },
+                                onBack = { navigator.pop() },
+                            )
                         }
                     }
                     entry<AppRoute.Backup> {

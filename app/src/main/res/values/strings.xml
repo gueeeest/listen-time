@@ -551,6 +551,19 @@
         <item quantity="one">%d result</item>
         <item quantity="other">%d results</item>
     </plurals>
+    <plurals name="music_search_source_count">
+        <item quantity="one">%d source</item>
+        <item quantity="other">%d sources</item>
+    </plurals>
+    <string name="music_search_all_capsule">All · %1$d</string>
+    <string name="music_search_all_title">All (combined)</string>
+    <string name="music_search_scope">Scope</string>
+    <string name="music_search_scope_title">Search scope</string>
+    <string name="music_search_scope_selected">%1$d of %2$d selected</string>
+    <string name="music_search_scope_all">Select all</string>
+    <string name="music_search_scope_top5">Top 5</string>
+    <string name="music_search_scope_apply">Apply (%1$d)</string>
+    <string name="music_empty_resolvers_only">Playback resolver ready — add a music catalog plugin to browse and search</string>
     <string name="plugins_title">Plugins</string>
     <string name="plugins_empty">No plugins yet</string>
     <string name="plugin_sort">Sort</string>
@@ -588,7 +601,53 @@
     <string name="plugin_fail_lower">A newer version is installed</string>
     <string name="plugin_fail_link">Unsupported link</string>
     <string name="plugin_fail_network">Download failed</string>
+    <string name="plugin_fail_desktop_only">Desktop-only plugin with no music sources</string>
+    <string name="plugin_fail_protocol_disabled">This plugin format is turned off in Music settings</string>
     <string name="plugin_fail_unknown">Could not finish</string>
+    <string name="plugin_protocol_musicfree">MusicFree</string>
+    <string name="plugin_protocol_lx">LX</string>
+    <string name="plugin_protocol_ceru">Ceru</string>
+    <string name="plugin_protocol_lx_title">LX Music sources</string>
+    <string name="plugin_protocol_ceru_title">Ceru plugins</string>
+    <string name="plugin_protocol_musicfree_desc">Catalog search, playlists, rankings, and playback</string>
+    <string name="plugin_protocol_lx_desc">High-quality playback link resolvers</string>
+    <string name="plugin_protocol_ceru_desc">Ceru v2 and v3 music catalog and resolver plugins</string>
+    <string name="plugin_protocol_paused">Format disabled</string>
+    <string name="plugin_has_update">Update</string>
+    <string name="plugin_filter_all">All %1$d</string>
+    <string name="plugin_filter_catalog">Catalog %1$d</string>
+    <string name="plugin_filter_resolver">Resolvers %1$d</string>
+    <string name="plugin_section_catalog">Music catalogs</string>
+    <string name="plugin_section_resolver">Playback resolvers</string>
+    <plurals name="plugin_resolver_platforms_count">
+        <item quantity="one">Resolver · %1$d platform</item>
+        <item quantity="other">Resolver · %1$d platforms</item>
+    </plurals>
+    <string name="plugin_resolver_routing">Playback resolver</string>
+    <string name="plugin_resolver_default">Default resolver</string>
+    <string name="plugin_resolver_default_desc">Tried first for all supported platforms</string>
+    <string name="plugin_resolver_fallback">Fallback when unavailable</string>
+    <string name="plugin_resolver_fallback_desc">Try backup resolvers, then the original catalog source</string>
+    <string name="plugin_resolver_cross_source">Cross-source matching</string>
+    <string name="plugin_resolver_cross_source_desc">Match full tracks on other enabled sources when unavailable or preview-only</string>
+    <string name="plugin_resolver_per_platform">Per platform</string>
+    <string name="plugin_resolver_route_default">Follow default</string>
+    <string name="plugin_resolver_route_default_with">Follow default (%1$s)</string>
+    <string name="plugin_resolver_route_auto">Auto (by order)</string>
+    <string name="plugin_resolver_route_own">Original source</string>
+    <string name="plugin_resolver_source_tagged">%1$s (%2$s)</string>
+    <string name="plugin_resolver_no_catalog">No matching catalog</string>
+    <string name="music_platform_wy">NetEase</string>
+    <string name="music_platform_tx">QQ Music</string>
+    <string name="music_platform_kg">Kugou</string>
+    <string name="music_platform_kw">Kuwo</string>
+    <string name="music_platform_mg">Migu</string>
+    <string name="music_platform_qs">Soda Music</string>
+    <string name="music_platform_bili">Bilibili</string>
+    <string name="music_platform_yt">YouTube</string>
+    <string name="music_platform_bd">Qianqian</string>
+    <string name="music_platform_xm">Xiami</string>
+    <string name="music_platform_maoer">MissEvan</string>
     <string name="subscription_add">Add subscription</string>
     <string name="subscription_name">Name</string>
     <string name="subscription_empty">No subscriptions</string>
@@ -622,6 +681,13 @@
     <string name="downloads_queued">Added to downloads</string>
     <string name="downloads_downloading_percent">Downloading %1$d%%</string>
     <string name="music_source_value">Source: %1$s</string>
+    <string name="music_cross_source_value">Matched: %1$s</string>
+    <string name="music_resolver_value">Resolver: %1$s</string>
+    <string name="music_source_sheet_title">Source &amp; resolver</string>
+    <string name="music_source_catalog_label">Catalog source</string>
+    <string name="music_source_switch_resolver">Switch playback resolver</string>
+    <string name="music_resolver_switched">Switched playback source</string>
+    <string name="music_resolver_failed">Not available on this resolver; kept current playback</string>
     <string name="music_mode_queue">Repeat all</string>
     <string name="music_mode_single">Repeat one</string>
     <string name="music_mode_shuffle">Shuffle</string>
@@ -1202,6 +1268,7 @@
 
     <!-- UI v4.0 Music, Book, Appearance, Backup, Downloads -->
     <string name="settings_music_section_sources">Plugins &amp; sources</string>
+    <string name="settings_music_section_protocols">Compatible formats</string>
     <string name="settings_music_section_quality">Audio quality</string>
     <string name="music_play_quality_hint">Can be overridden per track</string>
     <string name="music_download_quality_hint">Used when saving offline</string>

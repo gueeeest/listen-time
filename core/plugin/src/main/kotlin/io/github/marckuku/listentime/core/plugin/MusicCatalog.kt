@@ -54,7 +54,15 @@ data class ImportedSheet(val songs: List<MusicItem>, val title: String?) {
 }
 
 /** Where a song plays from: a link with the headers it needs, or a downloaded [localFile]. */
-data class MediaSource(val url: String, val headers: Map<String, String>, val quality: String?, val localFile: java.io.File? = null)
+data class MediaSource(
+    val url: String,
+    val headers: Map<String, String>,
+    val quality: String?,
+    val localFile: java.io.File? = null,
+    val resolverPlatform: String? = null,
+    val resolverName: String? = null,
+    val isCrossSource: Boolean = false,
+)
 
 /**
  * What 音乐 asks plugins for, with the same rules as MusicFree's `PluginMethodsWrapper`: a missing method is an empty
@@ -102,8 +110,20 @@ class MusicCatalog(private val manager: PluginManager) {
         return SongListPage(item ?: sheet, songs(root, sheet.platform))
     }
 
-    /** Songs of an album take the album's title, as MusicFree sets it. */
+    /** Songs of an album take the album's title, as MusicFree sets it. Supports virtual search-backed albums too. */
     suspend fun albumDetail(album: MusicAlbum, page: Int): SongListPage<MusicAlbum> {
+        if (album.isVirtual) {
+            val firstArtist = splitArtists(album.artist).firstOrNull().orEmpty()
+            val query = listOf(album.title.trim(), firstArtist).filter { it.isNotEmpty() }.joinToString(" ")
+            val found = search(album.platform, query, page, SearchType.Music)
+            val tracks = found.items.filterIsInstance<MusicItem>()
+            val exact = tracks.filter { it.album.isNotBlank() && sameName(it.album, album.title) }
+            val ordered = if (exact.isNotEmpty()) exact + tracks.filterNot { it in exact } else tracks
+            val updated = if (page <= 1 && album.artwork.isNullOrBlank()) {
+                ordered.firstOrNull { !it.artwork.isNullOrBlank() }?.artwork?.let { album.copy(artwork = it) } ?: album
+            } else album
+            return SongListPage(updated, PluginPage(ordered, found.isEnd))
+        }
         val root = required(call(album.platform, "getAlbumInfo", album.raw, JsonPrimitive(page)))
             ?: return SongListPage(album, PluginPage(album.raw.array("musicList").songs(album.platform, album.title), isEnd = true))
         val item = if (page <= 1) merged(album.raw, root["albumItem"])?.let { MusicAlbum.from(it, album.platform) } else null
@@ -111,50 +131,161 @@ class MusicCatalog(private val manager: PluginManager) {
         return SongListPage(item ?: album, PluginPage(songs, root.isEnd()))
     }
 
-    suspend fun artistSongs(artist: MusicArtist, page: Int): PluginPage<MusicItem> =
-        artistWorks(artist, page, SearchType.Music) { MusicItem.from(it, artist.platform) }
+    suspend fun artistSongs(artist: MusicArtist, page: Int): PluginPage<MusicItem> {
+        if (artist.isVirtual) {
+            val found = search(artist.platform, artist.name, page, SearchType.Music)
+            val tracks = found.items.filterIsInstance<MusicItem>()
+            val matched = tracks.filter { track -> splitArtists(track.artist).any { sameName(it, artist.name) } }
+            val ordered = if (matched.isNotEmpty()) matched + tracks.filterNot { it in matched } else tracks
+            return PluginPage(ordered, found.isEnd)
+        }
+        return artistWorks(artist, page, SearchType.Music) { MusicItem.from(it, artist.platform) }
+    }
 
-    suspend fun artistAlbums(artist: MusicArtist, page: Int): PluginPage<MusicAlbum> =
-        artistWorks(artist, page, SearchType.Album) { MusicAlbum.from(it, artist.platform) }
+    suspend fun artistAlbums(artist: MusicArtist, page: Int): PluginPage<MusicAlbum> {
+        if (artist.isVirtual) return PluginPage.End
+        return artistWorks(artist, page, SearchType.Album) { MusicAlbum.from(it, artist.platform) }
+    }
 
-    /** Whether 查看歌手 can work for a song of [platform]: the plugin searches artists and lists their works. */
-    fun canFindArtist(platform: String): Boolean =
-        enabledPlugin(platform)?.let { GetArtistWorks in it.info.methods && it.searches(SearchType.Artist) } == true
+    /** Whether 查看歌手 can work: true whenever any enabled plugin can resolve or search artists/tracks. */
+    fun canFindArtist(platform: String): Boolean {
+        val installed = manager.plugins.value.orEmpty()
+        return installed.any { it.enabled && (it.platform == platform || it.isCatalog) && Search in it.info.methods }
+    }
 
-    /** Whether 查看专辑 can work for a song of [platform]: the plugin searches albums and opens them. */
-    fun canFindAlbum(platform: String): Boolean =
-        enabledPlugin(platform)?.let { GetAlbumInfo in it.info.methods && it.searches(SearchType.Album) } == true
-
-    /**
-     * The artist [name] of [song] as the plugin's own search returns them, since a song carries no artist object to
-     * open. The song's `artistId` wins when it names this artist; otherwise the same name. Null when neither is listed.
-     */
-    suspend fun findArtist(song: MusicItem, name: String): MusicArtist? {
-        val found = search(song.platform, name, 1, SearchType.Artist).items.filterIsInstance<MusicArtist>()
-        val artistId = song.raw.text("artistId")?.takeIf { it.isNotBlank() }
-        val single = splitArtists(song.artist).size <= 1
-        return found.firstOrNull { it.id == artistId && (single || sameName(it.name, name)) }
-            ?: found.firstOrNull { sameName(it.name, name) }
+    /** Whether 查看专辑 can work: true whenever any enabled plugin can resolve or search albums/tracks. */
+    fun canFindAlbum(platform: String): Boolean {
+        val installed = manager.plugins.value.orEmpty()
+        return installed.any {
+            it.enabled && (GetAlbumInfo in it.info.methods || ((it.platform == platform || it.isCatalog) && Search in it.info.methods))
+        }
     }
 
     /**
-     * The album of [song] as the plugin's own search returns it: the song's `albumId`, otherwise the same title by one
-     * of the song's artists (or by no one). The title alone is tried first, then with the first artist.
+     * Three-tier universal artist lookup:
+     * 1. Own plugin native `search(artist)` + `getArtistWorks`
+     * 2. Same-source sibling plugin native `search(artist)` + `getArtistWorks`
+     * 3. Virtual unified artist page backed by `search(music)` on the song's plugin (so Ceru / B站 / any plugin works)
+     */
+    suspend fun findArtist(song: MusicItem, name: String): MusicArtist? {
+        val installed = manager.plugins.value.orEmpty()
+        val own = installed.firstOrNull { it.platform == song.platform && it.enabled }
+        val artistId = song.raw.text("artistId")?.takeIf { it.isNotBlank() }
+        val single = splitArtists(song.artist).size <= 1
+
+        // Tier 1: Own plugin native artist API
+        if (own != null && GetArtistWorks in own.info.methods && own.searches(SearchType.Artist)) {
+            val found = runCatching { search(own.platform, name, 1, SearchType.Artist).items.filterIsInstance<MusicArtist>() }.getOrNull().orEmpty()
+            val match = found.firstOrNull { it.id == artistId && (single || sameName(it.name, name)) }
+                ?: found.firstOrNull { sameName(it.name, name) }
+            if (match != null) return match
+        }
+
+        // Tier 2: Same-source sibling plugin with native artist API
+        val sourceKey = inferMusicPlatformKey(song, own)
+        if (sourceKey != null) {
+            val sibling = installed.firstOrNull { plugin ->
+                plugin.enabled &&
+                    plugin.platform != song.platform &&
+                    GetArtistWorks in plugin.info.methods &&
+                    plugin.searches(SearchType.Artist) &&
+                    inferPluginPlatformKey(plugin) == sourceKey
+            }
+            if (sibling != null) {
+                val found = runCatching { search(sibling.platform, name, 1, SearchType.Artist).items.filterIsInstance<MusicArtist>() }.getOrNull().orEmpty()
+                val match = found.firstOrNull { sameName(it.name, name) }
+                if (match != null) return match
+            }
+        }
+
+        // Tier 3: Virtual artist detail page using own plugin (or first enabled searchable catalog)
+        val target = own?.takeIf { it.searches(SearchType.Music) }
+            ?: installed.firstOrNull { it.enabled && it.isCatalog && it.searches(SearchType.Music) }
+            ?: return null
+        val vid = "virtual:$name"
+        val raw = buildJsonObject {
+            put("id", vid)
+            put("name", name)
+            song.artwork?.takeIf { it.isNotBlank() }?.let { put("avatar", it) }
+            put(VirtualFlag, true)
+        }
+        return MusicArtist(target.platform, vid, name, song.artwork, null, "", null, raw)
+    }
+
+    /**
+     * Three-tier universal album lookup:
+     * 1. Own plugin native `getAlbumInfo` (supports direct Ceru `album.list` as well as MusicFree `search(album)`)
+     * 2. Same-source sibling plugin native `search(album)` + `getAlbumInfo`
+     * 3. Virtual unified album detail page backed by `search(music)`
      */
     suspend fun findAlbum(song: MusicItem): MusicAlbum? {
         val title = song.album.takeIf { it.isNotBlank() } ?: return null
         val albumId = song.raw.text("albumId")?.takeIf { it.isNotBlank() }
         val artists = splitArtists(song.artist)
+        val installed = manager.plugins.value.orEmpty()
+        val own = installed.firstOrNull { it.platform == song.platform && it.enabled }
+
         fun pick(found: List<MusicAlbum>): MusicAlbum? =
             found.firstOrNull { albumId != null && it.id == albumId }
                 ?: found.firstOrNull { album ->
                     sameName(album.title, title) &&
                         (album.artist.isBlank() || splitArtists(album.artist).any { by -> artists.any { sameName(it, by) } })
                 }
-        fun albums(query: String) = suspend { search(song.platform, query, 1, SearchType.Album).items.filterIsInstance<MusicAlbum>() }
-        pick(albums(title)())?.let { return it }
-        val artist = artists.firstOrNull() ?: return null
-        return pick(albums("$title $artist")())
+
+        suspend fun searchAlbumOn(platform: String): MusicAlbum? {
+            val first = runCatching { search(platform, title, 1, SearchType.Album).items.filterIsInstance<MusicAlbum>() }.getOrNull().orEmpty()
+            pick(first)?.let { return it }
+            val artist = artists.firstOrNull() ?: return null
+            val second = runCatching { search(platform, "$title $artist", 1, SearchType.Album).items.filterIsInstance<MusicAlbum>() }.getOrNull().orEmpty()
+            return pick(second)
+        }
+
+        // Tier 1A: Own plugin direct `getAlbumInfo` without album search (e.g. Ceru `action:album.list`)
+        if (own != null && GetAlbumInfo in own.info.methods && !own.searches(SearchType.Album)) {
+            val id = albumId ?: "album:$title"
+            val raw = buildJsonObject {
+                put("id", id)
+                put("title", title)
+                put("artist", song.artist)
+                song.artwork?.let { put("artwork", it) }
+                put("_songRaw", song.raw)
+            }
+            return MusicAlbum(own.platform, id, title, song.artist, song.artwork, "", "", null, raw)
+        }
+
+        // Tier 1B: Own plugin native album search + detail
+        if (own != null && GetAlbumInfo in own.info.methods && own.searches(SearchType.Album)) {
+            searchAlbumOn(own.platform)?.let { return it }
+        }
+
+        // Tier 2: Same-source sibling plugin native album search + detail
+        val sourceKey = inferMusicPlatformKey(song, own)
+        if (sourceKey != null) {
+            val sibling = installed.firstOrNull { plugin ->
+                plugin.enabled &&
+                    plugin.platform != song.platform &&
+                    GetAlbumInfo in plugin.info.methods &&
+                    plugin.searches(SearchType.Album) &&
+                    inferPluginPlatformKey(plugin) == sourceKey
+            }
+            if (sibling != null) {
+                searchAlbumOn(sibling.platform)?.let { return it }
+            }
+        }
+
+        // Tier 3: Virtual album detail page backed by `search(music)`
+        val target = own?.takeIf { it.searches(SearchType.Music) }
+            ?: installed.firstOrNull { it.enabled && it.isCatalog && it.searches(SearchType.Music) }
+            ?: return null
+        val vid = "virtual:${albumId ?: title}"
+        val raw = buildJsonObject {
+            put("id", vid)
+            put("title", title)
+            put("artist", song.artist)
+            song.artwork?.let { put("artwork", it) }
+            put(VirtualFlag, true)
+        }
+        return MusicAlbum(target.platform, vid, title, song.artist, song.artwork, "", "", null, raw)
     }
 
     /** Songs for [SearchType.Music] and [SearchType.Lyric], otherwise albums, artists or sheets. */
@@ -203,11 +334,42 @@ class MusicCatalog(private val manager: PluginManager) {
     }
 
     /**
-     * MusicFree's `getMusicInfo` merge: the plugin's answer over the song, keeping its id and platform; a blank or
-     * non-text `url` is dropped. Null when the plugin has no such method or returns nothing.
+     * Enriches [song] once it plays (high-res cover, missing metadata): tries the song's own plugin (`getMusicInfo` /
+     * Ceru `artwork.get` / `tracks.artworkHires`), then the active LX resolver (`pic`) if artwork is still missing.
      */
-    suspend fun musicInfo(song: MusicItem): MusicItem? {
-        val info = call(song.platform, "getMusicInfo", song.raw) as? JsonObject ?: return null
+    suspend fun musicInfo(song: MusicItem, activeResolverPlatform: String? = null): MusicItem? {
+        var current = song
+        val ownInfo = runCatching { call(song.platform, "getMusicInfo", song.raw) as? JsonObject }.getOrNull()
+        if (ownInfo != null) {
+            current = mergeMusicInfo(current, ownInfo) ?: current
+        }
+        if (current.artwork.isNullOrBlank()) {
+            val resolverId = activeResolverPlatform?.takeIf { it.isNotBlank() && !it.startsWith("cross:") && it != song.platform }
+            val resolverPlugin = resolverId?.let { id ->
+                manager.plugins.value.orEmpty().firstOrNull { it.platform == id && it.enabled && "getMusicInfo" in it.info.methods }
+            }
+            if (resolverPlugin != null) {
+                val own = manager.plugins.value.orEmpty().firstOrNull { it.platform == song.platform }
+                val sourceKey = inferMusicPlatformKey(song, own)
+                val args = buildList<JsonElement> {
+                    add(current.raw)
+                    if (resolverPlugin.protocol == PluginProtocol.Lx && sourceKey != null) {
+                        val exactKey = resolverPlugin.info.resolverSources.keys.firstOrNull {
+                            normalizePlatformKey(it) == sourceKey || it.equals(sourceKey, true)
+                        } ?: sourceKey
+                        add(JsonPrimitive(exactKey))
+                    }
+                }
+                val resInfo = runCatching { manager.host(resolverPlugin.platform)?.call("getMusicInfo", args) as? JsonObject }.getOrNull()
+                if (resInfo != null) {
+                    current = mergeMusicInfo(current, resInfo) ?: current
+                }
+            }
+        }
+        return if (current != song) current else null
+    }
+
+    private fun mergeMusicInfo(song: MusicItem, info: JsonObject): MusicItem? {
         val url = info["url"]
         val usable = if (url is JsonPrimitive && url.isString && url.content.isNotBlank()) info else JsonObject(info - "url")
         val id = song.raw["id"] ?: return null
@@ -257,8 +419,13 @@ class MusicCatalog(private val manager: PluginManager) {
         const val Search = "search"
         const val GetArtistWorks = "getArtistWorks"
         const val GetAlbumInfo = "getAlbumInfo"
+        const val VirtualFlag = "_virtual"
     }
 }
+
+/** True when this artist or album page was synthesized via search fallback for a plugin without native artist/album APIs. */
+val PluginMedia.isVirtual: Boolean
+    get() = (raw["_virtual"] as? JsonPrimitive)?.booleanOrNull == true
 
 /** How plugins join several artists in one line: `&`, `、`, `/`, commas, ` x `, `feat.` and `ft.`. */
 private val ArtistSeparators = Regex("""&|\u3001|/|,|\uFF0C|\s+x\s+|\b(?:feat|ft)\.""", RegexOption.IGNORE_CASE)

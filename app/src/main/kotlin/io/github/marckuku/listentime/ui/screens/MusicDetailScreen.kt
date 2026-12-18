@@ -67,6 +67,7 @@ import io.github.marckuku.listentime.core.model.MusicArtist
 import io.github.marckuku.listentime.core.model.MusicItem
 import io.github.marckuku.listentime.core.model.MusicSheet
 import io.github.marckuku.listentime.core.model.PluginMedia
+import io.github.marckuku.listentime.core.plugin.isVirtual
 import io.github.marckuku.listentime.music.MusicDetailKind
 import io.github.marckuku.listentime.music.MusicDetailViewModel
 import io.github.marckuku.listentime.music.Paged
@@ -172,7 +173,7 @@ internal fun MusicDetailScreen(
     ) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
-                if (viewModel.kind == MusicDetailKind.Artist) {
+                if (viewModel.kind == MusicDetailKind.Artist && !item.isVirtual) {
                     ArtistPages(viewModel, songs, onOpenAlbum, onPlay, onPlayNext, playingKey, selection)
                 } else {
                     val list = rememberLazyListState()

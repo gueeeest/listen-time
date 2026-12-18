@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,8 +44,13 @@ import io.github.marckuku.listentime.core.model.MusicAlbum
 import io.github.marckuku.listentime.core.model.MusicArtist
 import io.github.marckuku.listentime.core.model.MusicItem
 import io.github.marckuku.listentime.core.model.MusicSheet
+import io.github.marckuku.listentime.core.plugin.splitArtists
+import io.github.marckuku.listentime.music.MusicDetailKind
 import io.github.marckuku.listentime.ui.icons.XmIcons
 import kotlinx.coroutines.launch
+
+/** Opens an artist or album detail page from any song list menu without coupling row components to navigation. */
+val LocalMusicLookup = compositionLocalOf<((MusicDetailKind, MusicItem, String) -> Unit)?> { null }
 
 /** Hairline divider indents matching the text start of each music list row variant. */
 internal val SongRowDividerIndent = 74.dp
@@ -100,6 +106,7 @@ fun SongRow(
     onPlayNext: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     extraItems: List<SongMenuItem> = emptyList(),
+    sourceTag: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit = {},
 ) {
@@ -127,14 +134,35 @@ fun SongRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val meta = listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · ")
-            if (meta.isNotEmpty()) {
-                Text(
-                    text = meta,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (meta.isNotEmpty() || !sourceTag.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            text = meta,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!sourceTag.isNullOrBlank()) {
+                        Text(
+                            text = sourceTag,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(scheme.surfaceContainer)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
         if (playing) {
@@ -164,12 +192,17 @@ fun SongMenu(
     var open by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
+    var pickingArtist by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val showMessage = rememberShowMessage()
     val added = stringResource(R.string.music_play_next_added)
     val moreLabel = stringResource(R.string.music_song_more)
     val library = LocalMusicLibrary.current
     val downloads = LocalSongDownloads.current
+    val lookup = LocalMusicLookup.current
+    val artists = remember(song.key) { splitArtists(song.artist) }
+    val canArtist = lookup != null && artists.isNotEmpty()
+    val canAlbum = lookup != null && song.album.isNotBlank()
     val task = downloads?.tasks?.collectAsStateWithLifecycle()?.value?.songDownload(song)
     Box {
         Box(
@@ -187,7 +220,7 @@ fun SongMenu(
         }
         XmMenu(open, { open = false }) {
             val count = (if (onPlayNext != null) 1 else 0) + (if (library != null) 1 else 0) +
-                (if (downloads != null) 1 else 0) + extraItems.size
+                (if (downloads != null) 1 else 0) + (if (canArtist) 1 else 0) + (if (canAlbum) 1 else 0) + extraItems.size
             var index = 0
             if (onPlayNext != null) {
                 XmMenuItem(
@@ -244,6 +277,31 @@ fun SongMenu(
                     enabled = state == null || state == DownloadState.Failed,
                 )
             }
+            if (canArtist) {
+                XmMenuItem(
+                    stringResource(R.string.music_view_artist),
+                    {
+                        open = false
+                        if (artists.size > 1) pickingArtist = true
+                        else lookup?.invoke(MusicDetailKind.Artist, song, artists.first())
+                    },
+                    index++,
+                    count,
+                    icon = XmIcons.Outlined.Person,
+                )
+            }
+            if (canAlbum) {
+                XmMenuItem(
+                    stringResource(R.string.music_view_album),
+                    {
+                        open = false
+                        lookup?.invoke(MusicDetailKind.Album, song, song.album)
+                    },
+                    index++,
+                    count,
+                    icon = XmIcons.Outlined.Album,
+                )
+            }
             extraItems.forEach { item ->
                 XmMenuItem(item.text, { open = false; item.onClick() }, index++, count, icon = item.icon)
             }
@@ -251,6 +309,52 @@ fun SongMenu(
     }
     if (adding) AddToSheetSheet(listOf(song), onDismiss = { adding = false })
     if (downloading) SongDownloadSheet(song, onDismiss = { downloading = false })
+    if (pickingArtist && lookup != null) {
+        MusicArtistPickerSheet(artists, onDismiss = { pickingArtist = false }) { name ->
+            pickingArtist = false
+            lookup(MusicDetailKind.Artist, song, name)
+        }
+    }
+}
+
+/** Shared picker when a song has several artists: opens immediately with zero network wait. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun MusicArtistPickerSheet(artists: List<String>, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    FloatingSheet(
+        onDismiss = onDismiss,
+        verticalSpacing = 12.dp,
+    ) { dismiss ->
+        FloatingSheetHeader(title = stringResource(R.string.music_pick_artist), onDismiss = dismiss)
+        Column(verticalArrangement = Arrangement.spacedBy(2.5.dp)) {
+            artists.forEachIndexed { index, name ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(splicedItemShape(index, artists.size))
+                        .background(sheetRaisedSurfaceColor())
+                        .quietClickable(role = Role.Button) {
+                            dismiss()
+                            onPick(name)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MusicCover(null, Modifier.size(38.dp), CircleShape)
+                    Text(
+                        text = name,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(XmIcons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
 }
 
 /** 下载中 42% while a song's size is known, as the menu says what the download is doing. */

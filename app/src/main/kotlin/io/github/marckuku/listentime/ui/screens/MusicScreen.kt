@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -54,6 +54,8 @@ import io.github.marckuku.listentime.core.designsystem.XmPreview
 import io.github.marckuku.listentime.core.designsystem.XmPreviews
 import io.github.marckuku.listentime.core.model.MusicSheet
 import io.github.marckuku.listentime.core.plugin.InstalledPlugin
+import io.github.marckuku.listentime.core.plugin.PluginProtocol
+import io.github.marckuku.listentime.music.AggregateSearchSource
 import io.github.marckuku.listentime.music.MusicBrowseViewModel
 import io.github.marckuku.listentime.ui.components.EmptyState
 import io.github.marckuku.listentime.ui.components.ListSkeleton
@@ -74,10 +76,17 @@ enum class MusicMode(@StringRes val label: Int, val method: String) {
     Ranking(R.string.music_mode_ranking, "getTopLists"),
 }
 
+@Composable
+internal fun PluginProtocol.badgeLabel(): String = when (this) {
+    PluginProtocol.MusicFree -> stringResource(R.string.plugin_protocol_musicfree)
+    PluginProtocol.Lx -> stringResource(R.string.plugin_protocol_lx)
+    PluginProtocol.Ceru -> stringResource(R.string.plugin_protocol_ceru)
+}
+
 /**
- * The 音乐 tab: mode headings (swipeable & clickable) merged with a Liquid Glass source capsule and search circle on the
- * same top row. Both modes share the chosen plugin; a mode it cannot show falls back to the first capable plugin without
- * overwriting the user's preferred choice.
+ * The 音乐 tab: mode headings (swipeable & clickable) merged with a Liquid Glass single-dropdown source capsule and
+ * search circle on the same top row. Pure resolver plugins are excluded from browse sources; when only resolvers are
+ * installed, a dedicated empty state guides the user to import a catalog plugin.
  */
 @Composable
 fun MusicScreen(
@@ -90,11 +99,14 @@ fun MusicScreen(
     onOpenSheet: (MusicSheet, Boolean) -> Unit = { _, _ -> },
 ) {
     val usable = plugins.orEmpty().filter { it.enabled }
+    val catalog = usable.filter { it.isCatalog }
+    val hasSearchable = usable.any { "search" in it.info.methods }
+    val hasResolversOnly = catalog.isEmpty() && usable.any { it.isResolver }
     val pager = rememberPagerState { MusicMode.entries.size }
     val scope = rememberCoroutineScope()
     val animated = rememberAnimationsEnabled()
     val activeMode = MusicMode.entries[pager.currentPage.coerceIn(0, MusicMode.entries.lastIndex)]
-    val supporting = usable.filter { activeMode.method in it.info.methods }
+    val supporting = catalog.filter { activeMode.method in it.info.methods }
     val current = supporting.firstOrNull { it.platform == source } ?: supporting.firstOrNull()
 
     Column(
@@ -120,19 +132,20 @@ fun MusicScreen(
                 textStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 28.sp),
             )
             if (current != null) {
-                SourcePicker(supporting, current.platform, maxWidth = 124.dp, onSelect = onSource)
+                SourcePicker(supporting, current.platform, maxWidth = 128.dp, onSelect = onSource)
             }
-            if (onSearch != null && usable.isNotEmpty()) {
+            if (onSearch != null && hasSearchable) {
                 TopGlassIconButton(XmIcons.Outlined.Search, stringResource(R.string.search_submit), onSearch)
             }
         }
         when {
             plugins == null -> ListSkeleton(Modifier.weight(1f))
+            hasResolversOnly -> MusicMessage(R.string.music_empty_resolvers_only, R.string.plugins_title, onPlugins, filled = true)
             usable.isEmpty() -> MusicMessage(R.string.music_empty, R.string.music_import_plugin, onPlugins, filled = true)
             browse == null -> Box(Modifier.weight(1f).fillMaxWidth())
             else -> SettlingPager(pager, Modifier.weight(1f), key = { MusicMode.entries[it].name }) { pageIndex ->
                 val pageMode = MusicMode.entries[pageIndex]
-                val pageSupporting = usable.filter { pageMode.method in it.info.methods }
+                val pageSupporting = catalog.filter { pageMode.method in it.info.methods }
                 val pageCurrent = pageSupporting.firstOrNull { it.platform == source } ?: pageSupporting.firstOrNull()
                 Column(Modifier.fillMaxSize()) {
                     if (pageCurrent == null) {
@@ -150,8 +163,8 @@ fun MusicScreen(
 }
 
 /**
- * Static Liquid Glass source capsule: quiet single-source label without dropdown affordance, or interactive capsule
- * opening an anchored [XmMenu] when multiple capable plugins exist.
+ * Static Liquid Glass single-dropdown source capsule: uniform single-row menu items with symmetric trailing badges
+ * shown ONLY when two enabled sources share the same display name. Optionally includes an aggregate option at top.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -159,12 +172,29 @@ internal fun SourcePicker(
     plugins: List<InstalledPlugin>,
     selected: String,
     modifier: Modifier = Modifier,
-    maxWidth: Dp = 124.dp,
+    maxWidth: Dp = 128.dp,
+    aggregateLabel: String? = null,
+    aggregateMenuLabel: String? = null,
+    aggregateBadge: String? = null,
     onSelect: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    val description = stringResource(R.string.music_source_value, selected)
-    val single = plugins.size <= 1
+    val hasAggregate = aggregateLabel != null && plugins.size > 1
+    val duplicateNames = remember(plugins) {
+        plugins.groupingBy { it.displayName }.eachCount().filterValues { it > 1 }.keys
+    }
+    val selectedPlugin = plugins.firstOrNull { it.platform == selected }
+    val capsuleText = when {
+        hasAggregate && selected == AggregateSearchSource -> aggregateLabel.orEmpty()
+        selectedPlugin != null -> {
+            if (selectedPlugin.displayName in duplicateNames) {
+                "${selectedPlugin.displayName} · ${selectedPlugin.protocol.badgeLabel()}"
+            } else selectedPlugin.displayName
+        }
+        else -> selected
+    }
+    val description = stringResource(R.string.music_source_value, capsuleText)
+    val single = plugins.size <= 1 && !hasAggregate
     val arrow by animateFloatAsState(if (open) 180f else 0f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "arrow")
     val glass = rememberPlayerGlassStyle()
     val scheme = MaterialTheme.colorScheme
@@ -187,12 +217,12 @@ internal fun SourcePicker(
                 .background(glass.fill)
                 .border(0.6.dp, glass.border, CircleShape)
                 .then(interactiveModifier)
-                .semantics { this.contentDescription = if (single) selected else description }
+                .semantics { this.contentDescription = if (single) capsuleText else description }
                 .padding(start = 12.dp, end = if (single) 12.dp else 7.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = selected,
+                text = capsuleText,
                 modifier = Modifier.widthIn(max = maxWidth),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -211,9 +241,33 @@ internal fun SourcePicker(
             }
         }
         XmMenu(open, onDismissRequest = { open = false }) {
+            val totalCount = plugins.size + if (hasAggregate) 1 else 0
+            if (hasAggregate) {
+                val chosen = selected == AggregateSearchSource
+                XmMenuChoice(
+                    text = aggregateMenuLabel ?: aggregateLabel.orEmpty(),
+                    selected = chosen,
+                    onClick = { open = false; if (!chosen) onSelect(AggregateSearchSource) },
+                    index = 0,
+                    count = totalCount,
+                    badge = aggregateBadge,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    color = scheme.outlineVariant.copy(alpha = 0.55f),
+                )
+            }
             plugins.forEachIndexed { index, plugin ->
                 val chosen = plugin.platform == selected
-                XmMenuChoice(plugin.platform, chosen, { open = false; if (!chosen) onSelect(plugin.platform) }, index, plugins.size)
+                val badge = if (plugin.displayName in duplicateNames) plugin.protocol.badgeLabel() else null
+                XmMenuChoice(
+                    text = plugin.displayName,
+                    selected = chosen,
+                    onClick = { open = false; if (!chosen) onSelect(plugin.platform) },
+                    index = index + if (hasAggregate) 1 else 0,
+                    count = totalCount,
+                    badge = badge,
+                )
             }
         }
     }
