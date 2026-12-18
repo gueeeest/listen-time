@@ -13,13 +13,13 @@ struct GeetestCaptchaSheet: View {
     @State private var failed = false
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             ZStack {
                 if failed {
-                    ContentUnavailableView(
-                        NSLocalizedString("login.captcha.title", comment: ""),
+                    EmptyPlaceholderView(
+                        title: NSLocalizedString("login.captcha.title", comment: ""),
                         systemImage: "exclamationmark.shield",
-                        description: Text(NSLocalizedString("login.captcha.failed", comment: ""))
+                        description: NSLocalizedString("login.captcha.failed", comment: "")
                     )
                 } else {
                     GeetestWebViewRepresentable(
@@ -36,7 +36,7 @@ struct GeetestCaptchaSheet: View {
             .navigationTitle(NSLocalizedString("login.captcha.title", comment: ""))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button(NSLocalizedString("common.cancel", comment: "")) { dismiss() }
                 }
             }

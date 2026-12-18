@@ -1,5 +1,5 @@
+import Combine
 import Foundation
-import Observation
 import ListenTimeCore
 
 struct CaptchaProofPayload {
@@ -10,21 +10,20 @@ struct CaptchaProofPayload {
 }
 
 @MainActor
-@Observable
-final class AccountViewModel {
+final class AccountViewModel: ObservableObject {
     private let core: ListenTimeCoreContainer
 
-    var phoneNumber = ""
-    var smsCode = ""
-    var cookieInput = ""
-    var showCaptchaSheet = false
-    var showSmsSheet = false
-    var showCookieSheet = false
+    @Published var phoneNumber = ""
+    @Published var smsCode = ""
+    @Published var cookieInput = ""
+    @Published var showCaptchaSheet = false
+    @Published var showSmsSheet = false
+    @Published var showCookieSheet = false
 
-    private(set) var challengeId: String?
-    private(set) var isBusy = false
-    private(set) var statusMessage: String?
-    private(set) var errorMessage: String?
+    @Published private(set) var challengeId: String?
+    @Published private(set) var isBusy = false
+    @Published private(set) var statusMessage: String?
+    @Published private(set) var errorMessage: String?
 
     init(core: ListenTimeCoreContainer) {
         self.core = core

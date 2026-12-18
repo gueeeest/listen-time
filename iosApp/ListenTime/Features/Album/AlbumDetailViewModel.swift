@@ -1,24 +1,23 @@
+import Combine
 import Foundation
-import Observation
 import ListenTimeCore
 
 @MainActor
-@Observable
-final class AlbumDetailViewModel {
+final class AlbumDetailViewModel: ObservableObject {
     private let core: ListenTimeCoreContainer
     private let store: LocalPlaybackStore
     let albumId: String
 
-    private(set) var detail: AlbumDetail?
-    private(set) var tracks: [Track] = []
-    private(set) var ascending = true
-    private(set) var currentPage: Int32 = 1
-    private(set) var hasMore = false
-    private(set) var isLoading = false
-    private(set) var isLoadingMore = false
-    private(set) var lastProgress: SavedTrackProgress?
-    private(set) var skipConfig: SavedAlbumSkip?
-    private(set) var errorMessage: String?
+    @Published private(set) var detail: AlbumDetail?
+    @Published private(set) var tracks: [Track] = []
+    @Published private(set) var ascending = true
+    @Published private(set) var currentPage: Int32 = 1
+    @Published private(set) var hasMore = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var isLoadingMore = false
+    @Published private(set) var lastProgress: SavedTrackProgress?
+    @Published private(set) var skipConfig: SavedAlbumSkip?
+    @Published private(set) var errorMessage: String?
 
     init(albumId: String, core: ListenTimeCoreContainer, store: LocalPlaybackStore) {
         self.albumId = albumId

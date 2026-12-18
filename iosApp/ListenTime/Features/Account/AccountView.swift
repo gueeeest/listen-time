@@ -2,7 +2,7 @@ import SwiftUI
 import ListenTimeCore
 
 struct AccountView: View {
-    @Environment(AppEnvironment.self) private var env
+    @EnvironmentObject private var env: AppEnvironment
     @State private var viewModel: AccountViewModel?
 
     var body: some View {
@@ -23,15 +23,15 @@ struct AccountView: View {
 }
 
 private struct AccountContentView: View {
-    @Environment(AppEnvironment.self) private var env
-    @Bindable var vm: AccountViewModel
+    @EnvironmentObject private var env: AppEnvironment
+    @ObservedObject var vm: AccountViewModel
 
     var body: some View {
         let snapshot = env.accountsSnapshot
         List {
             if snapshot.isUnavailable {
                 Section {
-                    Label(NSLocalizedString("account.unavailable", comment: ""), systemImage: "lock.trianglebadge.exclamationmark")
+                    Label(NSLocalizedString("account.unavailable", comment: ""), systemImage: "exclamationmark.lock")
                         .foregroundStyle(.orange)
                 }
             }
@@ -78,7 +78,7 @@ private struct AccountContentView: View {
                 Button {
                     vm.showCookieSheet = true
                 } label: {
-                    Label(NSLocalizedString("account.add_cookie", comment: ""), systemImage: "key.horizontal")
+                    Label(NSLocalizedString("account.add_cookie", comment: ""), systemImage: "key")
                 }
             }
         }
@@ -173,10 +173,10 @@ private struct AccountContentView: View {
 
 private struct SmsLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Bindable var vm: AccountViewModel
+    @ObservedObject var vm: AccountViewModel
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Form {
                 Section {
                     TextField(NSLocalizedString("login.sms.phone", comment: ""), text: $vm.phoneNumber)
@@ -214,7 +214,7 @@ private struct SmsLoginSheet: View {
             .navigationTitle(NSLocalizedString("login.sms.title", comment: ""))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button(NSLocalizedString("common.cancel", comment: "")) { dismiss() }
                 }
             }
@@ -229,10 +229,10 @@ private struct SmsLoginSheet: View {
 
 private struct CookieImportSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Bindable var vm: AccountViewModel
+    @ObservedObject var vm: AccountViewModel
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Form {
                 Section {
                     TextEditor(text: $vm.cookieInput)
@@ -264,7 +264,7 @@ private struct CookieImportSheet: View {
             .navigationTitle(NSLocalizedString("login.cookie.title", comment: ""))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
                     Button(NSLocalizedString("common.cancel", comment: "")) { dismiss() }
                 }
             }

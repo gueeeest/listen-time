@@ -2,7 +2,7 @@ import SwiftUI
 import ListenTimeCore
 
 struct AlbumDetailView: View {
-    @Environment(AppEnvironment.self) private var env
+    @EnvironmentObject private var env: AppEnvironment
     let albumId: String
     let initialTitle: String
 
@@ -29,8 +29,8 @@ struct AlbumDetailView: View {
 }
 
 private struct AlbumDetailContent: View {
-    @Environment(AppEnvironment.self) private var env
-    let vm: AlbumDetailViewModel
+    @EnvironmentObject private var player: AudioPlaybackEngine
+    @ObservedObject var vm: AlbumDetailViewModel
 
     var body: some View {
         List {
@@ -56,13 +56,13 @@ private struct AlbumDetailContent: View {
                 Section {
                     ForEach(Array(vm.tracks.enumerated()), id: \.element.id) { index, track in
                         Button {
-                            env.player.play(tracks: vm.tracks, startAt: index, skip: vm.skipConfig)
+                            player.play(tracks: vm.tracks, startAt: index, skip: vm.skipConfig)
                         } label: {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(track.title)
                                         .font(.body)
-                                        .foregroundStyle(env.player.currentTrack?.id == track.id ? Color.accentColor : .primary)
+                                        .foregroundStyle(player.currentTrack?.id == track.id ? Color.accentColor : .primary)
                                         .lineLimit(2)
                                     HStack(spacing: 8) {
                                         Text(formatSeconds(track.durationSeconds))
@@ -80,8 +80,8 @@ private struct AlbumDetailContent: View {
                                     .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                if env.player.currentTrack?.id == track.id {
-                                    Image(systemName: env.player.isPlaying ? "waveform" : "pause.circle")
+                                if player.currentTrack?.id == track.id {
+                                    Image(systemName: player.isPlaying ? "waveform" : "pause.circle")
                                         .foregroundStyle(Color.accentColor)
                                 }
                             }
@@ -165,7 +165,7 @@ private struct AlbumDetailContent: View {
                     vm.tracks.firstIndex { $0.id == saved.trackId }
                 } ?? 0
                 Button {
-                    env.player.play(tracks: vm.tracks, startAt: resumeIndex, skip: vm.skipConfig)
+                    player.play(tracks: vm.tracks, startAt: resumeIndex, skip: vm.skipConfig)
                 } label: {
                     Label(
                         NSLocalizedString(vm.lastProgress != nil ? "album.resume" : "album.play_first", comment: ""),

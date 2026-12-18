@@ -2,7 +2,8 @@ import SwiftUI
 import ListenTimeCore
 
 struct PlayerSheetView: View {
-    @Environment(AppEnvironment.self) private var env
+    @EnvironmentObject private var env: AppEnvironment
+    @EnvironmentObject private var player: AudioPlaybackEngine
     @Environment(\.dismiss) private var dismiss
 
     @State private var isScrubbing = false
@@ -16,12 +17,12 @@ struct PlayerSheetView: View {
     private let timerPresets: [Int?] = [nil, 15, 30, 45, 60]
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             VStack(spacing: 20) {
-                if let track = env.player.currentTrack {
+                if let track = player.currentTrack {
                     artwork(track)
                     titleBlock(track)
-                    if let error = env.player.errorMessage {
+                    if let error = player.errorMessage {
                         Text(error)
                             .font(.footnote)
                             .foregroundStyle(.red)
@@ -32,8 +33,8 @@ struct PlayerSheetView: View {
                     transportControls
                     accessoryControls(track)
                 } else {
-                    ContentUnavailableView(
-                        NSLocalizedString("common.empty", comment: ""),
+                    EmptyPlaceholderView(
+                        title: NSLocalizedString("common.empty", comment: ""),
                         systemImage: "headphones"
                     )
                 }
@@ -42,7 +43,7 @@ struct PlayerSheetView: View {
             .navigationTitle(NSLocalizedString("player.title", comment: ""))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(NSLocalizedString("common.done", comment: "")) {
                         dismiss()
                     }
@@ -53,7 +54,7 @@ struct PlayerSheetView: View {
             }
             .sheet(isPresented: $showQueue) {
                 QueueModalView()
-                    .environment(env)
+                    .environmentObject(player)
             }
         }
     }
@@ -92,8 +93,8 @@ struct PlayerSheetView: View {
     }
 
     private var progressBlock: some View {
-        let duration = max(env.player.durationSeconds, 1)
-        let displayed = isScrubbing ? scrubPosition : env.player.positionSeconds
+        let duration = max(player.durationSeconds, 1)
+        let displayed = isScrubbing ? scrubPosition : player.positionSeconds
         return VStack(spacing: 6) {
             Slider(
                 value: Binding(
@@ -104,14 +105,14 @@ struct PlayerSheetView: View {
                 onEditingChanged: { editing in
                     isScrubbing = editing
                     if !editing {
-                        env.player.seek(to: scrubPosition)
+                        player.seek(to: scrubPosition)
                     }
                 }
             )
             HStack {
                 Text(formatSeconds(displayed))
                 Spacer()
-                Text(formatSeconds(env.player.durationSeconds))
+                Text(formatSeconds(player.durationSeconds))
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
@@ -120,33 +121,33 @@ struct PlayerSheetView: View {
 
     private var transportControls: some View {
         HStack(spacing: 28) {
-            Button { env.player.previousTrack() } label: {
+            Button { player.previousTrack() } label: {
                 Image(systemName: "backward.end.fill").font(.title2)
             }
-            .disabled(!env.player.hasPrevious && env.player.positionSeconds <= 3)
+            .disabled(!player.hasPrevious && player.positionSeconds <= 3)
 
-            Button { env.player.skipBy(-15) } label: {
+            Button { player.skipBy(-15) } label: {
                 Image(systemName: "gobackward.15").font(.title2)
             }
 
-            Button { env.player.togglePlayPause() } label: {
-                if env.player.isResolving || env.player.isBuffering {
+            Button { player.togglePlayPause() } label: {
+                if player.isResolving || player.isBuffering {
                     ProgressView()
                         .frame(width: 56, height: 56)
                 } else {
-                    Image(systemName: env.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 56))
                 }
             }
 
-            Button { env.player.skipBy(15) } label: {
+            Button { player.skipBy(15) } label: {
                 Image(systemName: "goforward.15").font(.title2)
             }
 
-            Button { env.player.nextTrack() } label: {
+            Button { player.nextTrack() } label: {
                 Image(systemName: "forward.end.fill").font(.title2)
             }
-            .disabled(!env.player.hasNext)
+            .disabled(!player.hasNext)
         }
         .foregroundStyle(.primary)
     }
@@ -156,11 +157,11 @@ struct PlayerSheetView: View {
             Menu {
                 ForEach(rates, id: \.self) { rate in
                     Button {
-                        env.player.setRate(rate)
+                        player.setRate(rate)
                     } label: {
                         HStack {
                             Text(String(format: "%.2gx", rate))
-                            if abs(env.player.playbackRate - rate) < 0.01 {
+                            if abs(player.playbackRate - rate) < 0.01 {
                                 Image(systemName: "checkmark")
                             }
                         }
@@ -168,7 +169,7 @@ struct PlayerSheetView: View {
                 }
             } label: {
                 VStack(spacing: 4) {
-                    Text(String(format: "%.2gx", env.player.playbackRate))
+                    Text(String(format: "%.2gx", player.playbackRate))
                         .font(.subheadline.bold())
                     Text(NSLocalizedString("player.speed", comment: ""))
                         .font(.caption2)
@@ -179,7 +180,7 @@ struct PlayerSheetView: View {
             Menu {
                 ForEach(timerPresets, id: \.self) { minutes in
                     Button {
-                        env.player.setSleepTimer(minutes: minutes)
+                        player.setSleepTimer(minutes: minutes)
                     } label: {
                         if let minutes {
                             Text(String(format: NSLocalizedString("player.timer.minutes", comment: ""), minutes))
@@ -190,8 +191,8 @@ struct PlayerSheetView: View {
                 }
             } label: {
                 VStack(spacing: 4) {
-                    Image(systemName: env.player.sleepTimerRemainingMinutes != nil ? "moon.zzz.fill" : "moon.zzz")
-                    if let remaining = env.player.sleepTimerRemainingMinutes {
+                    Image(systemName: player.sleepTimerRemainingMinutes != nil ? "moon.zzz.fill" : "moon.zzz")
+                    if let remaining = player.sleepTimerRemainingMinutes {
                         Text(String(format: NSLocalizedString("player.timer.minutes", comment: ""), remaining))
                             .font(.caption2)
                     } else {
@@ -243,7 +244,7 @@ private struct TranscriptModalView: View {
     let isLoading: Bool
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Group {
                 if isLoading {
                     ProgressView(NSLocalizedString("common.loading", comment: ""))
@@ -256,17 +257,17 @@ private struct TranscriptModalView: View {
                             .padding(20)
                     }
                 } else {
-                    ContentUnavailableView(
-                        NSLocalizedString("player.transcript", comment: ""),
+                    EmptyPlaceholderView(
+                        title: NSLocalizedString("player.transcript", comment: ""),
                         systemImage: "doc.plaintext",
-                        description: Text(NSLocalizedString("player.transcript.empty", comment: ""))
+                        description: NSLocalizedString("player.transcript.empty", comment: "")
                     )
                 }
             }
             .navigationTitle(NSLocalizedString("player.transcript", comment: ""))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(NSLocalizedString("common.done", comment: "")) { dismiss() }
                 }
             }
@@ -275,28 +276,28 @@ private struct TranscriptModalView: View {
 }
 
 private struct QueueModalView: View {
-    @Environment(AppEnvironment.self) private var env
+    @EnvironmentObject private var player: AudioPlaybackEngine
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
-                ForEach(Array(env.player.queue.enumerated()), id: \.element.id) { index, track in
+                ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, track in
                     Button {
-                        env.player.play(tracks: env.player.queue, startAt: index)
+                        player.play(tracks: player.queue, startAt: index)
                         dismiss()
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.title)
-                                    .foregroundStyle(index == env.player.currentIndex ? Color.accentColor : .primary)
+                                    .foregroundStyle(index == player.currentIndex ? Color.accentColor : .primary)
                                     .lineLimit(2)
                                 Text(formatSeconds(track.durationSeconds))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if index == env.player.currentIndex {
+                            if index == player.currentIndex {
                                 Image(systemName: "waveform").foregroundStyle(Color.accentColor)
                             }
                         }
@@ -306,7 +307,7 @@ private struct QueueModalView: View {
             .navigationTitle(NSLocalizedString("player.queue", comment: ""))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(NSLocalizedString("common.done", comment: "")) { dismiss() }
                 }
             }

@@ -2,7 +2,7 @@ import SwiftUI
 import ListenTimeCore
 
 struct SearchView: View {
-    @Environment(AppEnvironment.self) private var env
+    @EnvironmentObject private var env: AppEnvironment
     @State private var viewModel: SearchViewModel?
 
     var body: some View {
@@ -25,8 +25,8 @@ struct SearchView: View {
 }
 
 private struct SearchContentView: View {
-    @Environment(AppEnvironment.self) private var env
-    @Bindable var vm: SearchViewModel
+    @EnvironmentObject private var player: AudioPlaybackEngine
+    @ObservedObject var vm: SearchViewModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,7 +38,7 @@ private struct SearchContentView: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .onChange(of: vm.scope) { _, _ in
+            .onChange(of: vm.scope) { _ in
                 if !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Task { await vm.submitSearch() }
                 }
@@ -48,10 +48,10 @@ private struct SearchContentView: View {
                 ProgressView(NSLocalizedString("common.loading", comment: ""))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = vm.errorMessage {
-                ContentUnavailableView(
-                    NSLocalizedString("common.error", comment: ""),
+                EmptyPlaceholderView(
+                    title: NSLocalizedString("common.error", comment: ""),
                     systemImage: "exclamationmark.triangle",
-                    description: Text(error)
+                    description: error
                 )
             } else if vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 hotWordsList
@@ -116,7 +116,7 @@ private struct SearchContentView: View {
             case .track:
                 ForEach(Array(vm.tracks.enumerated()), id: \.element.id) { index, track in
                     Button {
-                        env.player.play(tracks: vm.tracks, startAt: index)
+                        player.play(tracks: vm.tracks, startAt: index)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(track.title).font(.body).foregroundStyle(.primary).lineLimit(2)

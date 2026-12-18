@@ -2,46 +2,48 @@ import SwiftUI
 
 @main
 struct ListenTimeApp: App {
-    @State private var env = AppEnvironment()
+    @StateObject private var env = AppEnvironment()
     @State private var showPlayerSheet = false
 
     var body: some Scene {
         WindowGroup {
             RootTabView(showPlayerSheet: $showPlayerSheet)
-                .environment(env)
+                .environmentObject(env)
+                .environmentObject(env.player)
                 .task {
                     await env.bootstrapIfNeeded()
                 }
                 .sheet(isPresented: $showPlayerSheet) {
                     PlayerSheetView()
-                        .environment(env)
+                        .environmentObject(env)
+                        .environmentObject(env.player)
                 }
         }
     }
 }
 
 private struct RootTabView: View {
-    @Environment(AppEnvironment.self) private var env
+    @EnvironmentObject private var player: AudioPlaybackEngine
     @Binding var showPlayerSheet: Bool
 
     var body: some View {
         ZStack(alignment: .bottom) {
             TabView {
-                NavigationStack {
+                CompatNavigationStack {
                     DiscoverView()
                 }
                 .tabItem {
                     Label(NSLocalizedString("tab.discover", comment: ""), systemImage: "headphones")
                 }
 
-                NavigationStack {
+                CompatNavigationStack {
                     SearchView()
                 }
                 .tabItem {
                     Label(NSLocalizedString("tab.search", comment: ""), systemImage: "magnifyingglass")
                 }
 
-                NavigationStack {
+                CompatNavigationStack {
                     AccountView()
                 }
                 .tabItem {
@@ -49,7 +51,7 @@ private struct RootTabView: View {
                 }
             }
 
-            if env.player.currentTrack != nil {
+            if player.currentTrack != nil {
                 MiniPlayerBar {
                     showPlayerSheet = true
                 }

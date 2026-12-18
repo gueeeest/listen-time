@@ -1,5 +1,5 @@
+import Combine
 import Foundation
-import Observation
 import ListenTimeCore
 
 enum SearchScopeTab: CaseIterable, Identifiable {
@@ -27,19 +27,18 @@ enum SearchScopeTab: CaseIterable, Identifiable {
 }
 
 @MainActor
-@Observable
-final class SearchViewModel {
+final class SearchViewModel: ObservableObject {
     private let core: ListenTimeCoreContainer
 
-    var query: String = ""
-    var scope: SearchScopeTab = .album
+    @Published var query: String = ""
+    @Published var scope: SearchScopeTab = .album
 
-    private(set) var hotWords: [HotWord] = []
-    private(set) var albums: [Album] = []
-    private(set) var tracks: [Track] = []
-    private(set) var anchors: [AnchorProfile] = []
-    private(set) var isSearching = false
-    private(set) var errorMessage: String?
+    @Published private(set) var hotWords: [HotWord] = []
+    @Published private(set) var albums: [Album] = []
+    @Published private(set) var tracks: [Track] = []
+    @Published private(set) var anchors: [AnchorProfile] = []
+    @Published private(set) var isSearching = false
+    @Published private(set) var errorMessage: String?
 
     init(core: ListenTimeCoreContainer) {
         self.core = core

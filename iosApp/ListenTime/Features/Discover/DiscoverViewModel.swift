@@ -1,19 +1,18 @@
+import Combine
 import Foundation
-import Observation
 import ListenTimeCore
 
 @MainActor
-@Observable
-final class DiscoverViewModel {
+final class DiscoverViewModel: ObservableObject {
     private let core: ListenTimeCoreContainer
 
-    private(set) var channels: [HomeChannel] = []
-    private(set) var selectedChannelId: Int32?
-    private(set) var tabs: [HomeTab] = []
-    private(set) var selectedTabId: Int32 = 0
-    private(set) var sections: [AlbumSection] = []
-    private(set) var isLoading = false
-    private(set) var errorMessage: String?
+    @Published private(set) var channels: [HomeChannel] = []
+    @Published private(set) var selectedChannelId: Int32?
+    @Published private(set) var tabs: [HomeTab] = []
+    @Published private(set) var selectedTabId: Int32 = 0
+    @Published private(set) var sections: [AlbumSection] = []
+    @Published private(set) var isLoading = false
+    @Published private(set) var errorMessage: String?
 
     init(core: ListenTimeCoreContainer) {
         self.core = core

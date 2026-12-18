@@ -2,7 +2,7 @@ import SwiftUI
 import ListenTimeCore
 
 struct DiscoverView: View {
-    @Environment(AppEnvironment.self) private var env
+    @EnvironmentObject private var env: AppEnvironment
     @State private var viewModel: DiscoverViewModel?
 
     var body: some View {
@@ -25,7 +25,7 @@ struct DiscoverView: View {
 }
 
 private struct DiscoverContentView: View {
-    let vm: DiscoverViewModel
+    @ObservedObject var vm: DiscoverViewModel
 
     var body: some View {
         ScrollView {

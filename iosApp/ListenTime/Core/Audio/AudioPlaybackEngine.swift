@@ -1,14 +1,13 @@
 import AVFoundation
+import Combine
 import Foundation
 import MediaPlayer
-import Observation
 import ListenTimeCore
 
 /// Native iOS audio playback engine coordinating AVPlayer, AVAudioSession, lock-screen Now Playing
 /// controls, intro/outro skipping, sleep timer, and KMP UsageLedger listening-time metering.
 @MainActor
-@Observable
-final class AudioPlaybackEngine {
+final class AudioPlaybackEngine: ObservableObject {
     private let core: ListenTimeCoreContainer
     private let store: LocalPlaybackStore
 
@@ -27,17 +26,17 @@ final class AudioPlaybackEngine {
     private var currentSkip = SavedAlbumSkip(introSeconds: 0, outroSeconds: 0)
     private var lastSavedAt: TimeInterval = 0
 
-    private(set) var queue: [Track] = []
-    private(set) var currentIndex: Int = -1
-    private(set) var currentTrack: Track?
-    private(set) var isResolving: Bool = false
-    private(set) var isPlaying: Bool = false
-    private(set) var isBuffering: Bool = false
-    private(set) var positionSeconds: Double = 0
-    private(set) var durationSeconds: Double = 0
-    private(set) var playbackRate: Float = 1.0
-    private(set) var sleepTimerRemainingMinutes: Int?
-    private(set) var errorMessage: String?
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var currentIndex: Int = -1
+    @Published private(set) var currentTrack: Track?
+    @Published private(set) var isResolving: Bool = false
+    @Published private(set) var isPlaying: Bool = false
+    @Published private(set) var isBuffering: Bool = false
+    @Published private(set) var positionSeconds: Double = 0
+    @Published private(set) var durationSeconds: Double = 0
+    @Published private(set) var playbackRate: Float = 1.0
+    @Published private(set) var sleepTimerRemainingMinutes: Int?
+    @Published private(set) var errorMessage: String?
 
     var hasPrevious: Bool { currentIndex > 0 }
     var hasNext: Bool { currentIndex >= 0 && currentIndex + 1 < queue.count }
@@ -140,7 +139,7 @@ final class AudioPlaybackEngine {
         sleepTask = Task { [weak self] in
             var remaining = minutes
             while remaining > 0 {
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
                 guard !Task.isCancelled else { return }
                 remaining -= 1
                 self?.sleepTimerRemainingMinutes = remaining > 0 ? remaining : nil
@@ -247,7 +246,7 @@ final class AudioPlaybackEngine {
         meterTask?.cancel()
         meterTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard let self, !Task.isCancelled else { return }
                 do {
                     try await self.core.observePlaybackMeter(
