@@ -8,11 +8,14 @@ import ListenTimeCore
 final class AppEnvironment: ObservableObject {
     let core: ListenTimeCoreContainer
     let playbackStore: LocalPlaybackStore
+    let pluginManager: PluginManager
+    let musicCatalog: MusicCatalogService
     let player: AudioPlaybackEngine
 
     let discoverVM: DiscoverViewModel
     let categoriesVM: CategoriesViewModel
     let rankingsVM: RankingsViewModel
+    let musicBrowseVM: MusicBrowseViewModel
     let searchVM: SearchViewModel
     let accountVM: AccountViewModel
 
@@ -29,12 +32,17 @@ final class AppEnvironment: ObservableObject {
         let keychain = KeychainAccountStore()
         let container = ListenTimeCoreContainer(storage: keychain)
         let store = LocalPlaybackStore()
+        let plugins = PluginManager()
+        let catalog = MusicCatalogService(manager: plugins)
         self.core = container
         self.playbackStore = store
-        self.player = AudioPlaybackEngine(core: container, store: store)
+        self.pluginManager = plugins
+        self.musicCatalog = catalog
+        self.player = AudioPlaybackEngine(core: container, store: store, musicCatalog: catalog)
         self.discoverVM = DiscoverViewModel(core: container)
         self.categoriesVM = CategoriesViewModel(core: container)
         self.rankingsVM = RankingsViewModel(core: container)
+        self.musicBrowseVM = MusicBrowseViewModel(pluginManager: plugins, catalog: catalog)
         self.searchVM = SearchViewModel(core: container)
         self.accountVM = AccountViewModel(core: container)
     }
@@ -49,5 +57,6 @@ final class AppEnvironment: ObservableObject {
         }
         try? await core.bootstrap()
         accountsSnapshot = core.currentAccountsSnapshot()
+        await pluginManager.startIfNeeded()
     }
 }

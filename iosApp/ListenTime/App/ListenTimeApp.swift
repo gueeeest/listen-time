@@ -37,6 +37,13 @@ private struct RootTabView: View {
                 }
 
                 CompatNavigationStack {
+                    MusicView()
+                }
+                .tabItem {
+                    Label(NSLocalizedString("tab.music", comment: ""), systemImage: "music.note")
+                }
+
+                CompatNavigationStack {
                     SearchView()
                 }
                 .tabItem {
@@ -51,7 +58,7 @@ private struct RootTabView: View {
                 }
             }
 
-            if player.currentTrack != nil {
+            if player.nowPlaying != nil {
                 MiniPlayerBar {
                     showPlayerSheet = true
                 }

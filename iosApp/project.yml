@@ -14,7 +14,7 @@ settings:
     INFOPLIST_FILE: ListenTime/Info.plist
     GENERATE_INFOPLIST_FILE: false
     MARKETING_VERSION: "0.2.4"
-    CURRENT_PROJECT_VERSION: "17"
+    CURRENT_PROJECT_VERSION: "18"
 
 targets:
   ListenTime:
@@ -25,6 +25,10 @@ targets:
       - path: ListenTime
         excludes:
           - Info.plist
+          - Resources/musicfree/**
+      - path: ListenTime/Resources/musicfree
+        type: folder
+        buildPhase: resources
     dependencies:
       - framework: Frameworks/ListenTimeCore.xcframework
         embed: false

@@ -5,7 +5,7 @@ struct AccountView: View {
     @EnvironmentObject private var env: AppEnvironment
 
     var body: some View {
-        AccountContentView(vm: env.accountVM)
+        AccountContentView(vm: env.accountVM, pluginManager: env.pluginManager)
             .navigationTitle(NSLocalizedString("account.title", comment: ""))
             .onAppear {
                 Task { await env.bootstrapIfNeeded() }
@@ -16,6 +16,7 @@ struct AccountView: View {
 private struct AccountContentView: View {
     @EnvironmentObject private var env: AppEnvironment
     @ObservedObject var vm: AccountViewModel
+    @ObservedObject var pluginManager: PluginManager
 
     var body: some View {
         let snapshot = env.accountsSnapshot
@@ -70,6 +71,20 @@ private struct AccountContentView: View {
                     vm.showCookieSheet = true
                 } label: {
                     Label(NSLocalizedString("account.add_cookie", comment: ""), systemImage: "key")
+                }
+            }
+
+            Section(NSLocalizedString("plugins.title", comment: "")) {
+                NavigationLink {
+                    PluginsView()
+                } label: {
+                    HStack {
+                        Label(NSLocalizedString("plugins.manage", comment: ""), systemImage: "puzzlepiece.extension")
+                        Spacer()
+                        Text("\(pluginManager.enabledPlugins.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }

@@ -6,23 +6,26 @@ struct MiniPlayerBar: View {
     let onExpand: () -> Void
 
     var body: some View {
-        if let track = player.currentTrack {
+        if let item = player.nowPlaying {
             HStack(spacing: 12) {
-                AsyncImage(url: track.coverUrl.flatMap(URL.init(string:))) { phase in
+                AsyncImage(url: item.coverUrl.flatMap(URL.init(string:))) { phase in
                     switch phase {
                     case .success(let image):
                         image.resizable().scaledToFill()
                     default:
                         RoundedRectangle(cornerRadius: 8)
                             .fill(Color.secondary.opacity(0.2))
-                            .overlay { Image(systemName: "waveform").foregroundStyle(.secondary) }
+                            .overlay {
+                                Image(systemName: item.kind == .music ? "music.note" : "waveform")
+                                    .foregroundStyle(.secondary)
+                            }
                     }
                 }
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
+                    Text(item.title)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                     if let error = player.errorMessage {
@@ -34,6 +37,11 @@ struct MiniPlayerBar: View {
                         Text(NSLocalizedString("player.resolving", comment: ""))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                    } else if item.kind == .music && !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     } else {
                         Text("\(formatSeconds(player.positionSeconds)) / \(formatSeconds(player.durationSeconds))")
                             .font(.caption2.monospacedDigit())

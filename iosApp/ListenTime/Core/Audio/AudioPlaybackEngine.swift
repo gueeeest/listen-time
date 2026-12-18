@@ -4,12 +4,28 @@ import Foundation
 import MediaPlayer
 import ListenTimeCore
 
+enum PlaybackContentKind: Equatable {
+    case audiobook
+    case music
+}
+
+struct NowPlayingSummary: Equatable {
+    let key: String
+    let title: String
+    let subtitle: String
+    let coverUrl: String?
+    let kind: PlaybackContentKind
+    let platformBadge: String?
+}
+
 /// Native iOS audio playback engine coordinating AVPlayer, AVAudioSession, lock-screen Now Playing
-/// controls, intro/outro skipping, sleep timer, and KMP UsageLedger listening-time metering.
+/// controls, audiobook playback (with intro/outro skip & KMP UsageLedger metering), and
+/// MusicFree plugin music streaming (with custom HTTP headers, quality fallback, and synced LRC lyrics).
 @MainActor
 final class AudioPlaybackEngine: ObservableObject {
     private let core: ListenTimeCoreContainer
     private let store: LocalPlaybackStore
+    private let musicCatalog: MusicCatalogService
 
     private let player = AVPlayer()
     private var timeObserver: Any?
@@ -20,15 +36,26 @@ final class AudioPlaybackEngine: ObservableObject {
     private var timeControlObservation: NSKeyValueObservation?
 
     private var openTask: Task<Void, Never>?
+    private var lyricTask: Task<Void, Never>?
     private var meterTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
     private var currentAuthorization: PlaybackAuthorization?
+    private var currentMusicSource: ResolvedMediaSource?
     private var currentSkip = SavedAlbumSkip(introSeconds: 0, outroSeconds: 0)
     private var lastSavedAt: TimeInterval = 0
 
+    @Published private(set) var activeKind: PlaybackContentKind = .audiobook
     @Published private(set) var queue: [Track] = []
     @Published private(set) var currentIndex: Int = -1
     @Published private(set) var currentTrack: Track?
+
+    @Published private(set) var musicQueue: [MusicItem] = []
+    @Published private(set) var musicIndex: Int = -1
+    @Published private(set) var currentSong: MusicItem?
+    @Published private(set) var musicQuality: String = "standard"
+    @Published private(set) var currentLyrics: [LyricLine] = []
+    @Published private(set) var isLoadingLyrics: Bool = false
+
     @Published private(set) var isResolving: Bool = false
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var isBuffering: Bool = false
@@ -38,27 +65,95 @@ final class AudioPlaybackEngine: ObservableObject {
     @Published private(set) var sleepTimerRemainingMinutes: Int?
     @Published private(set) var errorMessage: String?
 
-    var hasPrevious: Bool { currentIndex > 0 }
-    var hasNext: Bool { currentIndex >= 0 && currentIndex + 1 < queue.count }
+    var nowPlaying: NowPlayingSummary? {
+        switch activeKind {
+        case .audiobook:
+            guard let track = currentTrack else { return nil }
+            return NowPlayingSummary(
+                key: track.key,
+                title: track.title,
+                subtitle: track.albumTitle.isEmpty ? track.artist : track.albumTitle,
+                coverUrl: track.coverUrl,
+                kind: .audiobook,
+                platformBadge: nil
+            )
+        case .music:
+            guard let song = currentSong else { return nil }
+            let sub = [song.artist, song.album].filter { !$0.isEmpty }.joined(separator: " · ")
+            return NowPlayingSummary(
+                key: song.key,
+                title: song.title,
+                subtitle: sub,
+                coverUrl: song.artwork,
+                kind: .music,
+                platformBadge: song.platform
+            )
+        }
+    }
 
-    init(core: ListenTimeCoreContainer, store: LocalPlaybackStore) {
+    var hasPrevious: Bool {
+        switch activeKind {
+        case .audiobook: return currentIndex > 0
+        case .music: return musicIndex > 0
+        }
+    }
+
+    var hasNext: Bool {
+        switch activeKind {
+        case .audiobook: return currentIndex >= 0 && currentIndex + 1 < queue.count
+        case .music: return musicIndex >= 0 && musicIndex + 1 < musicQueue.count
+        }
+    }
+
+    init(core: ListenTimeCoreContainer, store: LocalPlaybackStore, musicCatalog: MusicCatalogService) {
         self.core = core
         self.store = store
-        configureAudioSession()
+        self.musicCatalog = musicCatalog
+        configureAudioSession(for: .audiobook)
         configureRemoteCommands()
         observePlayerEvents()
     }
 
+    // MARK: - Public Playback APIs
+
     func play(tracks: [Track], startAt index: Int, skip: SavedAlbumSkip? = nil) {
         guard tracks.indices.contains(index) else { return }
+        activeKind = .audiobook
+        currentSong = nil
+        currentMusicSource = nil
+        currentLyrics = []
+        lyricTask?.cancel()
+        lyricTask = nil
         queue = tracks
         currentIndex = index
         currentSkip = skip ?? SavedAlbumSkip(introSeconds: 0, outroSeconds: 0)
         loadCurrentTrack()
     }
 
+    func playMusic(songs: [MusicItem], startAt index: Int, quality: String? = nil) {
+        guard songs.indices.contains(index) else { return }
+        if let quality {
+            musicQuality = quality
+        }
+        activeKind = .music
+        currentTrack = nil
+        currentAuthorization = nil
+        musicQueue = songs
+        musicIndex = index
+        loadCurrentSong()
+    }
+
+    func setMusicQuality(_ quality: String) {
+        guard musicQuality != quality else { return }
+        musicQuality = quality
+        if activeKind == .music && currentSong != nil {
+            let resumeAt = positionSeconds
+            loadCurrentSong(initialSeek: resumeAt)
+        }
+    }
+
     func togglePlayPause() {
-        guard currentTrack != nil else { return }
+        guard nowPlaying != nil else { return }
         if isPlaying {
             pause()
         } else {
@@ -69,25 +164,41 @@ final class AudioPlaybackEngine: ObservableObject {
     func pause() {
         player.pause()
         isPlaying = false
-        let speed = Double(playbackRate)
-        core.recordPlaybackMeterState(playing: false, buffering: false, speed: speed)
-        saveCurrentProgress(force: true)
-        updateNowPlayingInfo()
-        Task { [core] in
-            try? await core.observePlaybackMeter(playing: false, buffering: false, speed: speed)
+        if activeKind == .audiobook {
+            let speed = Double(playbackRate)
+            core.recordPlaybackMeterState(playing: false, buffering: false, speed: speed)
+            saveCurrentProgress(force: true)
+            Task { [core] in
+                try? await core.observePlaybackMeter(playing: false, buffering: false, speed: speed)
+            }
         }
+        updateNowPlayingInfo()
     }
 
     func resume() {
-        guard currentAuthorization != nil else {
-            if currentIndex >= 0 { loadCurrentTrack() }
-            return
+        switch activeKind {
+        case .audiobook:
+            guard currentAuthorization != nil else {
+                if currentIndex >= 0 { loadCurrentTrack() }
+                return
+            }
+            configureAudioSession(for: .audiobook)
+            activateAudioSession()
+            player.playImmediately(atRate: playbackRate)
+            isPlaying = true
+            core.recordPlaybackMeterState(playing: true, buffering: isBuffering, speed: Double(playbackRate))
+            updateNowPlayingInfo()
+        case .music:
+            guard currentMusicSource != nil else {
+                if musicIndex >= 0 { loadCurrentSong() }
+                return
+            }
+            configureAudioSession(for: .music)
+            activateAudioSession()
+            player.playImmediately(atRate: 1.0)
+            isPlaying = true
+            updateNowPlayingInfo()
         }
-        activateAudioSession()
-        player.playImmediately(atRate: playbackRate)
-        isPlaying = true
-        core.recordPlaybackMeterState(playing: true, buffering: isBuffering, speed: Double(playbackRate))
-        updateNowPlayingInfo()
     }
 
     func seek(to seconds: Double) {
@@ -106,29 +217,46 @@ final class AudioPlaybackEngine: ObservableObject {
     }
 
     func nextTrack() {
-        guard hasNext else { return }
-        currentIndex += 1
-        loadCurrentTrack()
+        switch activeKind {
+        case .audiobook:
+            guard hasNext else { return }
+            currentIndex += 1
+            loadCurrentTrack()
+        case .music:
+            guard hasNext else { return }
+            musicIndex += 1
+            loadCurrentSong()
+        }
     }
 
     func previousTrack() {
         if positionSeconds > 3.0 {
-            seek(to: Double(currentSkip.introSeconds))
+            let target = activeKind == .audiobook ? Double(currentSkip.introSeconds) : 0
+            seek(to: target)
             return
         }
-        guard hasPrevious else { return }
-        currentIndex -= 1
-        loadCurrentTrack()
+        switch activeKind {
+        case .audiobook:
+            guard hasPrevious else { return }
+            currentIndex -= 1
+            loadCurrentTrack()
+        case .music:
+            guard hasPrevious else { return }
+            musicIndex -= 1
+            loadCurrentSong()
+        }
     }
 
     func setRate(_ rate: Float) {
         let clamped = max(0.5, min(3.0, rate))
         playbackRate = clamped
-        if isPlaying {
-            player.rate = clamped
+        if activeKind == .audiobook {
+            if isPlaying {
+                player.rate = clamped
+            }
+            core.recordPlaybackMeterState(playing: isPlaying, buffering: isBuffering, speed: Double(clamped))
+            updateNowPlayingInfo()
         }
-        core.recordPlaybackMeterState(playing: isPlaying, buffering: isBuffering, speed: Double(clamped))
-        updateNowPlayingInfo()
     }
 
     func setSleepTimer(minutes: Int?) {
@@ -151,21 +279,25 @@ final class AudioPlaybackEngine: ObservableObject {
 
     func stopAll() {
         openTask?.cancel()
+        lyricTask?.cancel()
         meterTask?.cancel()
         sleepTask?.cancel()
-        saveCurrentProgress(force: true)
+        if activeKind == .audiobook {
+            saveCurrentProgress(force: true)
+        }
         player.pause()
         player.replaceCurrentItem(with: nil)
         isPlaying = false
         isBuffering = false
         isResolving = false
         currentAuthorization = nil
+        currentMusicSource = nil
         Task { [core] in
             try? await core.stopPlaybackMeter()
         }
     }
 
-    // MARK: - Private
+    // MARK: - Audiobook Loading
 
     private func loadCurrentTrack() {
         guard queue.indices.contains(currentIndex) else { return }
@@ -210,6 +342,7 @@ final class AudioPlaybackEngine: ObservableObject {
 
                 let item = AVPlayerItem(url: url)
                 self.attachItemObservers(to: item)
+                self.configureAudioSession(for: .audiobook)
                 self.activateAudioSession()
                 self.player.replaceCurrentItem(with: item)
 
@@ -233,6 +366,87 @@ final class AudioPlaybackEngine: ObservableObject {
         }
     }
 
+    // MARK: - Music Loading
+
+    private func loadCurrentSong(initialSeek: Double = 0) {
+        guard musicQueue.indices.contains(musicIndex) else { return }
+        let song = musicQueue[musicIndex]
+        openTask?.cancel()
+        lyricTask?.cancel()
+        meterTask?.cancel()
+
+        currentSong = song
+        currentMusicSource = nil
+        currentLyrics = []
+        isLoadingLyrics = true
+        isResolving = true
+        isPlaying = false
+        isBuffering = true
+        errorMessage = nil
+        positionSeconds = initialSeek
+        durationSeconds = song.durationSeconds
+
+        // Fetch lyrics concurrently without blocking audio playback.
+        lyricTask = Task { [weak self] in
+            guard let self else { return }
+            let source = await self.musicCatalog.fetchLyric(song: song)
+            guard !Task.isCancelled else { return }
+            self.currentLyrics = parseLrc(source?.rawLrc)
+            self.isLoadingLyrics = false
+        }
+
+        openTask = Task { [weak self] in
+            guard let self else { return }
+            try? await self.core.stopPlaybackMeter()
+            guard !Task.isCancelled else { return }
+
+            let resolved = await self.resolveMusicWithFallback(song: song, preferredQuality: self.musicQuality)
+            guard !Task.isCancelled else { return }
+
+            guard let source = resolved, let url = URL(string: source.url) else {
+                self.failPlayback(message: NSLocalizedString("music.error.no_source", comment: ""))
+                return
+            }
+
+            self.currentMusicSource = source
+            self.isResolving = false
+
+            let options: [String: Any]? = source.headers.isEmpty
+                ? nil
+                : ["AVURLAssetHTTPHeaderFieldsKey": source.headers]
+            let asset = AVURLAsset(url: url, options: options)
+            let item = AVPlayerItem(asset: asset)
+            self.attachItemObservers(to: item)
+            self.configureAudioSession(for: .music)
+            self.activateAudioSession()
+            self.player.replaceCurrentItem(with: item)
+
+            if initialSeek > 0 {
+                let target = CMTime(seconds: initialSeek, preferredTimescale: 600)
+                await self.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                self.positionSeconds = initialSeek
+            }
+
+            self.player.playImmediately(atRate: 1.0)
+            self.isPlaying = true
+            self.updateNowPlayingInfo()
+        }
+    }
+
+    private func resolveMusicWithFallback(song: MusicItem, preferredQuality: String) async -> ResolvedMediaSource? {
+        let fallbackOrder = [preferredQuality, "standard", "high", "low", "super"]
+        var tried = Set<String>()
+        for q in fallbackOrder where tried.insert(q).inserted {
+            if Task.isCancelled { return nil }
+            if let source = await musicCatalog.resolveMediaSource(song: song, quality: q) {
+                return source
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Helpers
+
     private func computeInitialPosition(saved: SavedTrackProgress?, duration: Double) -> Double {
         let intro = Double(currentSkip.introSeconds)
         guard let saved, saved.positionSeconds > intro else { return intro }
@@ -247,7 +461,7 @@ final class AudioPlaybackEngine: ObservableObject {
         meterTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.activeKind == .audiobook else { return }
                 do {
                     try await self.core.observePlaybackMeter(
                         playing: self.isPlaying,
@@ -287,9 +501,10 @@ final class AudioPlaybackEngine: ObservableObject {
         return desc
     }
 
-    private func configureAudioSession() {
+    private func configureAudioSession(for kind: PlaybackContentKind) {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.allowAirPlay, .allowBluetoothA2DP])
+        let mode: AVAudioSession.Mode = kind == .music ? .default : .spokenAudio
+        try? session.setCategory(.playback, mode: mode, options: [.allowAirPlay, .allowBluetoothA2DP])
     }
 
     private func activateAudioSession() {
@@ -347,8 +562,10 @@ final class AudioPlaybackEngine: ObservableObject {
                 if let itemDuration = self.player.currentItem?.duration.seconds, itemDuration.isFinite && itemDuration > 0 {
                     self.durationSeconds = itemDuration
                 }
-                self.checkOutroSkip()
-                self.saveCurrentProgress(force: false)
+                if self.activeKind == .audiobook {
+                    self.checkOutroSkip()
+                    self.saveCurrentProgress(force: false)
+                }
             }
         }
 
@@ -367,11 +584,13 @@ final class AudioPlaybackEngine: ObservableObject {
                 @unknown default:
                     break
                 }
-                self.core.recordPlaybackMeterState(
-                    playing: self.isPlaying,
-                    buffering: self.isBuffering,
-                    speed: Double(self.playbackRate)
-                )
+                if self.activeKind == .audiobook {
+                    self.core.recordPlaybackMeterState(
+                        playing: self.isPlaying,
+                        buffering: self.isBuffering,
+                        speed: Double(self.playbackRate)
+                    )
+                }
                 self.updateNowPlayingInfo()
             }
         }
@@ -450,17 +669,27 @@ final class AudioPlaybackEngine: ObservableObject {
     }
 
     private func handleTrackEnded() {
-        saveCurrentProgress(force: true)
-        if hasNext {
-            currentIndex += 1
-            loadCurrentTrack()
-        } else {
-            pause()
+        switch activeKind {
+        case .audiobook:
+            saveCurrentProgress(force: true)
+            if hasNext {
+                currentIndex += 1
+                loadCurrentTrack()
+            } else {
+                pause()
+            }
+        case .music:
+            if hasNext {
+                musicIndex += 1
+                loadCurrentSong()
+            } else {
+                pause()
+            }
         }
     }
 
     private func saveCurrentProgress(force: Bool) {
-        guard let track = currentTrack else { return }
+        guard activeKind == .audiobook, let track = currentTrack else { return }
         let now = Date().timeIntervalSince1970
         if !force && now - lastSavedAt < 5.0 { return }
         lastSavedAt = now
@@ -478,17 +707,17 @@ final class AudioPlaybackEngine: ObservableObject {
     }
 
     private func updateNowPlayingInfo() {
-        guard let track = currentTrack else {
+        guard let summary = nowPlaying else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
+        let effectiveRate: Float = isPlaying ? (activeKind == .music ? 1.0 : playbackRate) : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
-            MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artist,
-            MPMediaItemPropertyAlbumTitle: track.albumTitle,
+            MPMediaItemPropertyTitle: summary.title,
+            MPMediaItemPropertyArtist: summary.subtitle,
             MPMediaItemPropertyPlaybackDuration: durationSeconds,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: positionSeconds,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? playbackRate : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: effectiveRate,
         ]
     }
 }
