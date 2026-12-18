@@ -11,12 +11,20 @@ import io.github.marckuku.listentime.core.account.QuotaReader
 import io.github.marckuku.listentime.core.account.RewardClaimer
 import io.github.marckuku.listentime.core.account.UsageLedger
 import io.github.marckuku.listentime.core.account.UsageService
+import io.github.marckuku.listentime.core.model.Album
 import io.github.marckuku.listentime.core.model.AlbumDetail
+import io.github.marckuku.listentime.core.model.AlbumListing
 import io.github.marckuku.listentime.core.model.AlbumSkip
+import io.github.marckuku.listentime.core.model.BrowseCategory
+import io.github.marckuku.listentime.core.model.CategoryChannel
+import io.github.marckuku.listentime.core.model.CategoryChannelInfo
+import io.github.marckuku.listentime.core.model.CategoryDimension
 import io.github.marckuku.listentime.core.model.CategoryGroup
 import io.github.marckuku.listentime.core.model.Credentials
 import io.github.marckuku.listentime.core.model.HomeChannel
 import io.github.marckuku.listentime.core.model.HomeContent
+import io.github.marckuku.listentime.core.model.HomeTab
+import io.github.marckuku.listentime.core.model.HotRanking
 import io.github.marckuku.listentime.core.model.HotWord
 import io.github.marckuku.listentime.core.model.Page
 import io.github.marckuku.listentime.core.model.Quota
@@ -32,6 +40,7 @@ import io.github.marckuku.listentime.core.protocol.PlaybackAuthorization
 import io.github.marckuku.listentime.core.protocol.SmsChallenge
 import io.github.marckuku.listentime.core.protocol.XmlyAlbum
 import io.github.marckuku.listentime.core.protocol.XmlyAnchor
+import io.github.marckuku.listentime.core.protocol.XmlyBrowse
 import io.github.marckuku.listentime.core.protocol.XmlyComments
 import io.github.marckuku.listentime.core.protocol.XmlyDiscovery
 import io.github.marckuku.listentime.core.protocol.XmlyHistory
@@ -88,6 +97,37 @@ data class TrackPage(
     val hasMore: Boolean,
 )
 
+/** Non-generic album page for Swift interop. */
+data class AlbumPage(
+    val items: List<Album>,
+    val page: Int,
+    val pageSize: Int,
+    val total: Int,
+    val hasMore: Boolean,
+)
+
+/** Non-generic category channel page for Swift interop. */
+data class CategoryChannelPage(
+    val items: List<CategoryChannel>,
+    val page: Int,
+    val pageSize: Int,
+    val total: Int,
+    val hasMore: Boolean,
+)
+
+/** Result of loading a Discover home channel, including auto-resolved first sub-tab when applicable. */
+data class HomeFeedResult(
+    val content: HomeContent,
+    val tabs: List<HomeTab>,
+    val selectedTabId: Int,
+)
+
+/** Swift-friendly representation of a single category filter selection (dimensionId -> valueId). */
+data class FilterSelection(
+    val dimensionId: Int,
+    val valueId: Int,
+)
+
 /** Flattened accounts state snapshot for SwiftUI observation without sealed-interface ObjC casting. */
 data class IosAccountsSnapshot(
     val isLoading: Boolean,
@@ -131,6 +171,7 @@ class ListenTimeCoreContainer(storage: RawAccountStorage) {
 
     val login: XmlyLogin = XmlyLogin()
     val home: XmlyHome = XmlyHome(http)
+    val browse: XmlyBrowse = XmlyBrowse(http)
     val discovery: XmlyDiscovery = XmlyDiscovery(http)
     val search: XmlySearch = XmlySearch(http)
     val album: XmlyAlbum = XmlyAlbum(http)
@@ -168,14 +209,108 @@ class ListenTimeCoreContainer(storage: RawAccountStorage) {
 
     // region Swift convenience wrappers (avoiding default-argument friction in Objective-C/Swift interop)
 
+    private suspend fun <T> withAccountFallback(block: suspend (Credentials?) -> T): T {
+        val credentials = accounts.primaryCredentials()
+        return try {
+            block(credentials)
+        } catch (failure: XmlyException) {
+            if (credentials != null && failure.code == "login_expired") block(null) else throw failure
+        }
+    }
+
     suspend fun loadChannels(): List<HomeChannel> =
-        home.channels(accounts.primaryCredentials())
+        withAccountFallback { home.channels(it) }
 
     suspend fun loadHome(pageId: Int, tabId: Int): HomeContent =
-        home.home(accounts.primaryCredentials(), pageId, tabId.takeIf { it > 0 })
+        withAccountFallback { home.home(it, pageId, tabId.takeIf { id -> id > 0 }) }
+
+    /**
+     * Loads a channel's feed, automatically opening its first sub-tab when [tabId] <= 0 and the channel
+     * returns sub-tabs (e.g. Novels), matching the Android DiscoverViewModel behavior.
+     */
+    suspend fun loadHomeWithAutoTab(pageId: Int, tabId: Int): HomeFeedResult {
+        val requested = tabId.takeIf { it > 0 }
+        var resolvedTab = requested
+        var content = withAccountFallback { home.home(it, pageId, resolvedTab) }
+        val initialTabs = content.tabs
+        if (initialTabs.isNotEmpty() && resolvedTab == null) {
+            resolvedTab = initialTabs.first().tabId
+            content = withAccountFallback { home.home(it, pageId, resolvedTab) }
+        }
+        val effectiveTabs = content.tabs.ifEmpty { initialTabs }
+        return HomeFeedResult(
+            content = content,
+            tabs = effectiveTabs,
+            selectedTabId = resolvedTab ?: 0,
+        )
+    }
+
+    suspend fun loadHotRanking(categoryId: Int): HotRanking =
+        browse.hotRanking(categoryId.coerceAtLeast(0))
+
+    suspend fun loadBrowseCategories(): List<BrowseCategory> =
+        browse.categories()
+
+    suspend fun loadAllAlbums(categoryId: Int, sort: Int, page: Int): AlbumListing =
+        browse.albums(categoryId.coerceAtLeast(0), sort, page)
 
     suspend fun loadCategoryGroups(): List<CategoryGroup> =
         discovery.categoryGroups()
+
+    suspend fun loadCategoryChannels(groupId: Int, page: Int): CategoryChannelPage {
+        val result: Page<CategoryChannel> = discovery.categoryChannels(groupId, page)
+        return CategoryChannelPage(
+            items = result.items,
+            page = result.page,
+            pageSize = result.pageSize,
+            total = result.total,
+            hasMore = result.hasMore,
+        )
+    }
+
+    suspend fun loadCategoryInfo(channelRelationMetadataId: Int): CategoryChannelInfo =
+        discovery.categoryInfo(channelRelationMetadataId)
+
+    suspend fun loadCategoryAlbums(
+        groupId: Int,
+        metadataValueId: Int,
+        page: Int,
+        sort: Int,
+        filters: List<FilterSelection>,
+    ): AlbumPage {
+        val metadata = linkedMapOf<Int, Int>()
+        for (selection in filters) {
+            metadata[selection.dimensionId] = selection.valueId
+        }
+        val result: Page<Album> = discovery.categoryAlbums(
+            groupId = groupId,
+            metadataValueId = metadataValueId.takeIf { it > 0 },
+            page = page,
+            sort = sort,
+            metadata = metadata,
+        )
+        return AlbumPage(
+            items = result.items,
+            page = result.page,
+            pageSize = result.pageSize,
+            total = result.total,
+            hasMore = result.hasMore,
+        )
+    }
+
+    fun reachableCategoryDimensions(info: CategoryChannelInfo, filters: List<FilterSelection>): List<CategoryDimension> =
+        info.reachableDimensions(filters.associate { it.dimensionId to it.valueId })
+
+    fun selectCategoryFilterValue(
+        info: CategoryChannelInfo,
+        filters: List<FilterSelection>,
+        dimensionId: Int,
+        valueId: Int,
+    ): List<FilterSelection> = runCatching {
+        val current = filters.associate { it.dimensionId to it.valueId }
+        val updated = info.selectValue(current, dimensionId, valueId.takeIf { it > 0 })
+        updated.entries.map { FilterSelection(it.key, it.value) }
+    }.getOrElse { filters }
 
     suspend fun loadRankTabs(): List<RankCategory> =
         discovery.rankTabs()

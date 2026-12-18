@@ -11,6 +11,8 @@ final class AppEnvironment: ObservableObject {
     let player: AudioPlaybackEngine
 
     let discoverVM: DiscoverViewModel
+    let categoriesVM: CategoriesViewModel
+    let rankingsVM: RankingsViewModel
     let searchVM: SearchViewModel
     let accountVM: AccountViewModel
 
@@ -31,6 +33,8 @@ final class AppEnvironment: ObservableObject {
         self.playbackStore = store
         self.player = AudioPlaybackEngine(core: container, store: store)
         self.discoverVM = DiscoverViewModel(core: container)
+        self.categoriesVM = CategoriesViewModel(core: container)
+        self.rankingsVM = RankingsViewModel(core: container)
         self.searchVM = SearchViewModel(core: container)
         self.accountVM = AccountViewModel(core: container)
     }

@@ -14,7 +14,7 @@ settings:
     INFOPLIST_FILE: ListenTime/Info.plist
     GENERATE_INFOPLIST_FILE: false
     MARKETING_VERSION: "0.2.4"
-    CURRENT_PROJECT_VERSION: "16"
+    CURRENT_PROJECT_VERSION: "17"
 
 targets:
   ListenTime:

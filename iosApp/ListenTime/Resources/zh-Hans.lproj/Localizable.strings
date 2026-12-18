@@ -10,9 +10,35 @@
 "common.error" = "错误";
 "common.empty" = "暂无内容";
 
-"discover.title" = "听书";
+"discover.title" = "发现";
 "discover.channels" = "频道";
 "discover.more" = "更多";
+"discover.mode.recommend" = "推荐";
+"discover.mode.categories" = "分类";
+"discover.mode.rankings" = "排行";
+"discover.section.default" = "精选推荐";
+"discover.ranking.whole" = "全站热播榜";
+"discover.ranking.default" = "热播榜";
+"discover.ranking.full" = "完整榜单";
+"discover.ranking.retry" = "重新加载榜单";
+"discover.all_albums" = "全部专辑";
+"discover.category.all" = "全部";
+"discover.category.featured" = "%@精选";
+"discover.category.filter" = "筛选";
+"discover.category.filter_count" = "筛选 (%d)";
+"discover.category.filter_retry" = "重试筛选";
+"discover.filter.reset" = "重置";
+"discover.filter.apply" = "应用";
+"discover.sort.default" = "综合";
+"discover.sort.recent" = "最近更新";
+"discover.sort.newest" = "最新";
+"discover.sort.plays" = "最多播放";
+"discover.load_more" = "加载更多";
+"discover.ranking.pick_category" = "选择分类";
+"discover.anchor.fans" = "%@ 粉丝";
+"discover.anchor.albums" = "%d 专辑";
+"discover.stat.wan" = "%.1f万";
+"discover.stat.yi" = "%.1f亿";
 
 "search.title" = "搜索";
 "search.placeholder" = "搜索专辑、声音或主播";

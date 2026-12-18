@@ -10,9 +10,35 @@
 "common.error" = "Error";
 "common.empty" = "Nothing here yet";
 
-"discover.title" = "Audiobooks";
+"discover.title" = "Discover";
 "discover.channels" = "Channels";
 "discover.more" = "More";
+"discover.mode.recommend" = "Featured";
+"discover.mode.categories" = "Categories";
+"discover.mode.rankings" = "Charts";
+"discover.section.default" = "Recommended";
+"discover.ranking.whole" = "Top Hot Chart";
+"discover.ranking.default" = "Hot Chart";
+"discover.ranking.full" = "Full Chart";
+"discover.ranking.retry" = "Retry Chart";
+"discover.all_albums" = "All Albums";
+"discover.category.all" = "All";
+"discover.category.featured" = "%@ Picks";
+"discover.category.filter" = "Filter";
+"discover.category.filter_count" = "Filter (%d)";
+"discover.category.filter_retry" = "Retry Filters";
+"discover.filter.reset" = "Reset";
+"discover.filter.apply" = "Apply";
+"discover.sort.default" = "Popular";
+"discover.sort.recent" = "Updated";
+"discover.sort.newest" = "Newest";
+"discover.sort.plays" = "Most Played";
+"discover.load_more" = "Load More";
+"discover.ranking.pick_category" = "Select Category";
+"discover.anchor.fans" = "%@ fans";
+"discover.anchor.albums" = "%d albums";
+"discover.stat.wan" = "%.1fW";
+"discover.stat.yi" = "%.1fB";
 
 "search.title" = "Search";
 "search.placeholder" = "Search albums, episodes, hosts";
