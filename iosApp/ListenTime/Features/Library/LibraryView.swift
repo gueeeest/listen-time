@@ -271,8 +271,8 @@ struct RecentHistoryView: View {
         .navigationTitle(NSLocalizedString("library.recent.title", comment: ""))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !library.history.isEmpty {
-                ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if !library.history.isEmpty {
                     Button(NSLocalizedString("library.recent.clear", comment: ""), role: .destructive) {
                         confirmClear = true
                     }

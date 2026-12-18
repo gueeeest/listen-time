@@ -37,7 +37,7 @@ private struct MeHostView: View {
             if primary.expired {
                 return NSLocalizedString("account.expired", comment: "")
             }
-            return primary.nickname.isEmpty ? primary.uid : primary.nickname
+            return "UID \(primary.uid)"
         }
         return NSLocalizedString("settings.signed_out", comment: "")
     }
