@@ -65,6 +65,7 @@ struct PlayerSheetView: View {
             }
             .sheet(isPresented: $showLyrics) {
                 LyricsModalView()
+                    .environmentObject(env)
                     .environmentObject(player)
             }
             .sheet(isPresented: $showQueue) {
@@ -95,27 +96,34 @@ struct PlayerSheetView: View {
     }
 
     private func titleBlock(_ item: NowPlayingSummary) -> some View {
-        VStack(spacing: 6) {
-            Text(item.title)
-                .font(.title3.bold())
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-            HStack(spacing: 6) {
-                if let badge = item.platformBadge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.16))
-                        .foregroundColor(.accentColor)
-                        .clipShape(Capsule())
+        HStack(spacing: 10) {
+            VStack(alignment: .center, spacing: 6) {
+                Text(item.title)
+                    .font(.title3.bold())
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                HStack(spacing: 6) {
+                    if let badge = item.platformBadge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.16))
+                            .foregroundColor(.accentColor)
+                            .clipShape(Capsule())
+                    }
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                if !item.subtitle.isEmpty {
-                    Text(item.subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+            }
+            .frame(maxWidth: .infinity)
+
+            if item.kind == .music, let song = player.currentSong {
+                MusicLikeButton(song: song, library: env.libraryStore)
             }
         }
     }
@@ -324,9 +332,28 @@ struct PlayerSheetView: View {
     }
 }
 
+private struct MusicLikeButton: View {
+    let song: MusicItem
+    @ObservedObject var library: UserLibraryStore
+
+    var body: some View {
+        let liked = library.isLiked(song)
+        Button {
+            library.toggleLike(song)
+        } label: {
+            Image(systemName: liked ? "heart.fill" : "heart")
+                .font(.title3)
+                .foregroundColor(liked ? .pink : .secondary)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct LyricsModalView: View {
+    @EnvironmentObject private var env: AppEnvironment
     @EnvironmentObject private var player: AudioPlaybackEngine
     @Environment(\.dismiss) private var dismiss
+    @State private var showLyricSearch = false
 
     private var activeIndex: Int? {
         let pos = player.positionSeconds
@@ -347,11 +374,22 @@ private struct LyricsModalView: View {
                 if player.isLoadingLyrics {
                     ProgressView(NSLocalizedString("common.loading", comment: ""))
                 } else if player.currentLyrics.isEmpty {
-                    EmptyPlaceholderView(
-                        title: NSLocalizedString("music.lyrics", comment: ""),
-                        systemImage: "quote.bubble",
-                        description: NSLocalizedString("music.lyrics.empty", comment: "")
-                    )
+                    VStack(spacing: 16) {
+                        EmptyPlaceholderView(
+                            title: NSLocalizedString("music.lyrics", comment: ""),
+                            systemImage: "quote.bubble",
+                            description: NSLocalizedString("music.lyrics.empty", comment: "")
+                        )
+                        if player.currentSong != nil {
+                            Button {
+                                showLyricSearch = true
+                            } label: {
+                                Label(NSLocalizedString("music.lyrics.search", comment: ""), systemImage: "magnifyingglass")
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(.bottom, 40)
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -389,10 +427,189 @@ private struct LyricsModalView: View {
             .navigationTitle(NSLocalizedString("music.lyrics", comment: ""))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if player.currentSong != nil {
+                        Button(NSLocalizedString("music.lyrics.search", comment: "")) {
+                            showLyricSearch = true
+                        }
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(NSLocalizedString("common.done", comment: "")) { dismiss() }
                 }
             }
+            .sheet(isPresented: $showLyricSearch) {
+                if let song = player.currentSong {
+                    LyricSearchSheet(song: song)
+                        .environmentObject(env)
+                        .environmentObject(player)
+                }
+            }
+        }
+    }
+}
+
+private struct LyricSearchSheet: View {
+    @EnvironmentObject private var env: AppEnvironment
+    @EnvironmentObject private var player: AudioPlaybackEngine
+    @Environment(\.dismiss) private var dismiss
+
+    let song: MusicItem
+
+    @State private var query: String
+    @State private var targets: [LyricSearchTarget] = []
+    @State private var selectedTarget: LyricSearchTarget?
+    @State private var results: [MusicItem] = []
+    @State private var isLoading = false
+    @State private var applyingKey: String?
+    @State private var errorMessage: String?
+
+    init(song: MusicItem) {
+        self.song = song
+        let initial = [song.title, song.artist].filter { !$0.isEmpty }.joined(separator: " ")
+        _query = State(initialValue: initial)
+    }
+
+    var body: some View {
+        CompatNavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    TextField(NSLocalizedString("music.lyrics.search_placeholder", comment: ""), text: $query)
+                        .textFieldStyle(.roundedBorder)
+                        .submitLabel(.search)
+                        .onSubmit {
+                            Task { await performSearch() }
+                        }
+                    Button(NSLocalizedString("search.title", comment: "")) {
+                        Task { await performSearch() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+
+                if !targets.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(targets) { target in
+                                DiscoverPillChip(
+                                    title: target.platform,
+                                    selected: selectedTarget?.id == target.id
+                                ) {
+                                    selectedTarget = target
+                                    Task { await performSearch() }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                    }
+                }
+
+                Divider()
+
+                List {
+                    if targets.isEmpty {
+                        Text(NSLocalizedString("music.lyrics.no_search_plugins", comment: ""))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else if isLoading && results.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView(NSLocalizedString("common.loading", comment: ""))
+                            Spacer()
+                        }
+                        .padding(.vertical, 24)
+                    } else if let error = errorMessage {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    } else if results.isEmpty {
+                        Text(NSLocalizedString("common.empty", comment: ""))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(results, id: \.key) { cand in
+                            Button {
+                                Task { await applyMatch(cand) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(cand.title)
+                                            .font(.body)
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        Text([cand.artist, cand.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    if applyingKey == cand.key {
+                                        ProgressView()
+                                    } else {
+                                        Text(NSLocalizedString("music.lyrics.use", comment: ""))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.accentColor)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(applyingKey != nil)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+            }
+            .navigationTitle(NSLocalizedString("music.lyrics.search", comment: ""))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(NSLocalizedString("common.cancel", comment: "")) { dismiss() }
+                }
+            }
+            .onAppear {
+                if targets.isEmpty {
+                    let loaded = env.musicCatalog.lyricSearchTargets()
+                    targets = loaded
+                    selectedTarget = loaded.first { $0.platform == song.platform } ?? loaded.first
+                    if selectedTarget != nil && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Task { await performSearch() }
+                    }
+                }
+            }
+        }
+    }
+
+    private func performSearch() async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let target = selectedTarget else { return }
+        isLoading = true
+        errorMessage = nil
+        do {
+            let page = try await env.musicCatalog.searchLyrics(
+                platform: target.platform,
+                type: target.searchType,
+                query: trimmed,
+                page: 1
+            )
+            results = page.items
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func applyMatch(_ cand: MusicItem) async {
+        applyingKey = cand.key
+        errorMessage = nil
+        if let source = await env.musicCatalog.chooseLyric(for: song, from: cand) {
+            player.applyChosenLyric(source)
+            applyingKey = nil
+            dismiss()
+        } else {
+            applyingKey = nil
+            errorMessage = NSLocalizedString("music.lyrics.apply_failed", comment: "")
         }
     }
 }

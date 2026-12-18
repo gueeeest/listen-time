@@ -34,8 +34,11 @@ private struct AlbumDetailHost: View {
 }
 
 private struct AlbumDetailContent: View {
+    @EnvironmentObject private var env: AppEnvironment
     @EnvironmentObject private var player: AudioPlaybackEngine
     @ObservedObject var vm: AlbumDetailViewModel
+    @State private var subscribed = false
+    @State private var subBusy = false
 
     var body: some View {
         List {
@@ -174,20 +177,45 @@ private struct AlbumDetailContent: View {
                     .lineLimit(4)
             }
 
-            if !vm.tracks.isEmpty {
-                let resumeIndex = vm.lastProgress.flatMap { saved in
-                    vm.tracks.firstIndex { $0.id == saved.trackId }
-                } ?? 0
-                Button {
-                    player.play(tracks: vm.tracks, startAt: resumeIndex, skip: vm.skipConfig)
-                } label: {
-                    Label(
-                        NSLocalizedString(vm.lastProgress != nil ? "album.resume" : "album.play_first", comment: ""),
-                        systemImage: "play.fill"
-                    )
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 10) {
+                if !vm.tracks.isEmpty {
+                    let resumeIndex = vm.lastProgress.flatMap { saved in
+                        vm.tracks.firstIndex { $0.id == saved.trackId }
+                    } ?? 0
+                    Button {
+                        player.play(tracks: vm.tracks, startAt: resumeIndex, skip: vm.skipConfig)
+                    } label: {
+                        Label(
+                            NSLocalizedString(vm.lastProgress != nil ? "album.resume" : "album.play_first", comment: ""),
+                            systemImage: "play.fill"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
+
+                if !env.accountsSnapshot.accounts.isEmpty {
+                    Button {
+                        subBusy = true
+                        let next = !subscribed
+                        Task {
+                            do {
+                                try await env.core.setAlbumSubscribed(albumId: detail.album.id, subscribed: next)
+                                subscribed = next
+                            } catch {
+                                // Keep existing state on network error.
+                            }
+                            subBusy = false
+                        }
+                    } label: {
+                        Label(
+                            NSLocalizedString(subscribed ? "album.subscribed" : "album.subscribe", comment: ""),
+                            systemImage: subscribed ? "bookmark.fill" : "bookmark"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(subBusy)
+                }
             }
         }
         .padding(.vertical, 4)

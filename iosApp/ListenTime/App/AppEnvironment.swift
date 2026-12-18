@@ -8,6 +8,8 @@ import ListenTimeCore
 final class AppEnvironment: ObservableObject {
     let core: ListenTimeCoreContainer
     let playbackStore: LocalPlaybackStore
+    let settings: AppSettingsStore
+    let libraryStore: UserLibraryStore
     let pluginManager: PluginManager
     let musicCatalog: MusicCatalogService
     let player: AudioPlaybackEngine
@@ -32,13 +34,23 @@ final class AppEnvironment: ObservableObject {
         let keychain = KeychainAccountStore()
         let container = ListenTimeCoreContainer(storage: keychain)
         let store = LocalPlaybackStore()
+        let appSettings = AppSettingsStore()
+        let library = UserLibraryStore()
         let plugins = PluginManager()
         let catalog = MusicCatalogService(manager: plugins)
         self.core = container
         self.playbackStore = store
+        self.settings = appSettings
+        self.libraryStore = library
         self.pluginManager = plugins
         self.musicCatalog = catalog
-        self.player = AudioPlaybackEngine(core: container, store: store, musicCatalog: catalog)
+        self.player = AudioPlaybackEngine(
+            core: container,
+            store: store,
+            musicCatalog: catalog,
+            libraryStore: library,
+            settings: appSettings
+        )
         self.discoverVM = DiscoverViewModel(core: container)
         self.categoriesVM = CategoriesViewModel(core: container)
         self.rankingsVM = RankingsViewModel(core: container)

@@ -35,9 +35,14 @@ import io.github.marckuku.listentime.core.model.SearchKind
 import io.github.marckuku.listentime.core.model.SearchPage
 import io.github.marckuku.listentime.core.model.Track
 import io.github.marckuku.listentime.core.model.XmlyException
+import io.github.marckuku.listentime.core.protocol.CloudListen
+import io.github.marckuku.listentime.core.protocol.CloudListingPage
+import io.github.marckuku.listentime.core.protocol.FavoriteTracksPage
 import io.github.marckuku.listentime.core.protocol.GeetestProof
 import io.github.marckuku.listentime.core.protocol.PlaybackAuthorization
 import io.github.marckuku.listentime.core.protocol.SmsChallenge
+import io.github.marckuku.listentime.core.protocol.SubscribedAlbum
+import io.github.marckuku.listentime.core.protocol.SubscriptionsPage
 import io.github.marckuku.listentime.core.protocol.XmlyAlbum
 import io.github.marckuku.listentime.core.protocol.XmlyAnchor
 import io.github.marckuku.listentime.core.protocol.XmlyBrowse
@@ -183,6 +188,7 @@ class ListenTimeCoreContainer(storage: RawAccountStorage) {
     val skip: XmlySkip = XmlySkip(http)
     val transcript: XmlyTranscript = XmlyTranscript(http)
     val comments: XmlyComments = XmlyComments(http)
+    private val historyListing: XmlyHistory.Listing = history.listing()
 
     /** Loads durable account state and recovers any pending ledger entries without hitting the network. */
     suspend fun bootstrap() {
@@ -350,6 +356,31 @@ class ListenTimeCoreContainer(storage: RawAccountStorage) {
 
     suspend fun loadTranscript(trackId: String): String? =
         transcript.manuscript(trackId)
+
+    suspend fun loadCloudHistory(page: Int): CloudListingPage {
+        val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
+        return historyListing.page(credentials, page)
+    }
+
+    suspend fun loadSubscriptions(page: Int): SubscriptionsPage {
+        val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
+        return library.subscriptions(credentials, page)
+    }
+
+    suspend fun setAlbumSubscribed(albumId: String, subscribed: Boolean) {
+        val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
+        library.setSubscribed(credentials, albumId, subscribed)
+    }
+
+    suspend fun loadFavoriteTracks(page: Int): FavoriteTracksPage {
+        val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
+        return library.favorites(credentials, page)
+    }
+
+    suspend fun setTrackFavorite(trackId: String, albumId: String, favorite: Boolean) {
+        val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
+        library.setFavorite(credentials, trackId, albumId, favorite)
+    }
 
     suspend fun resolvePlayback(trackId: String): PlaybackAuthorization {
         val credentials = accounts.primaryCredentials()

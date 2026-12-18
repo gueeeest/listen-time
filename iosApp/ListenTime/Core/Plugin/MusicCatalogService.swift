@@ -1,23 +1,36 @@
 import Foundation
 
-/// High-level MusicFree catalog, media source resolution, and lyric service mirroring
-/// Android's `MusicCatalog.kt`, `MusicSources.kt`, and `MusicLyrics.kt`.
+struct LyricSearchTarget: Identifiable, Equatable, Hashable {
+    let platform: String
+    let searchType: MusicSearchType
+
+    var id: String { "\(platform)::\(searchType.rawValue)" }
+}
+
+/// High-level MusicFree catalog, media source resolution, and upgraded lyric pipeline mirroring
+/// upstream v0.2.5 (`chosen` -> `cache` -> `own plugin` -> `alternative` -> `cross-source smart match` + manual search).
 @MainActor
 final class MusicCatalogService {
     private static let defaultTagTitle = "默认"
     private static let maxCachedSongs = 400
+    private static let maxCrossLyricPlugins = 4
 
     private let manager: PluginManager
     private let cacheURL: URL
+    private let chosenLyricsURL: URL
     private var mediaCache: [String: [String: ResolvedMediaSource]] = [:]
     private var lyricCache: [String: LyricSource] = [:]
+    private var chosenLyrics: [String: LyricSource] = [:]
 
     init(manager: PluginManager) {
         self.manager = manager
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        self.cacheURL = appSupport.appendingPathComponent("ListenTime/music-media-cache.json")
+        let baseDir = appSupport.appendingPathComponent("ListenTime", isDirectory: true)
+        self.cacheURL = baseDir.appendingPathComponent("music-media-cache.json")
+        self.chosenLyricsURL = baseDir.appendingPathComponent("chosen-lyrics.json")
         loadMediaCache()
+        loadChosenLyrics()
     }
 
     // MARK: - Browse: Sheets & Top Lists
@@ -113,7 +126,15 @@ final class MusicCatalogService {
     // MARK: - Search
 
     func searchSongs(platform: String, query: String, page: Int) async throws -> PluginPage<MusicItem> {
-        guard let root = try await call(platform: platform, method: "search", args: [.string(query), .number(Double(page)), .string("music")])?.objectValue else {
+        try await searchMusicItems(platform: platform, type: .music, query: query, page: page)
+    }
+
+    func searchLyrics(platform: String, type: MusicSearchType, query: String, page: Int) async throws -> PluginPage<MusicItem> {
+        try await searchMusicItems(platform: platform, type: type, query: query, page: page)
+    }
+
+    private func searchMusicItems(platform: String, type: MusicSearchType, query: String, page: Int) async throws -> PluginPage<MusicItem> {
+        guard let root = try await call(platform: platform, method: "search", args: [.string(query), .number(Double(page)), .string(type.rawValue)])?.objectValue else {
             return .end
         }
         let items = root.array("data").compactMap { $0.objectValue }.compactMap { MusicItem.from(raw: $0, platform: platform) }
@@ -206,35 +227,203 @@ final class MusicCatalogService {
         return nil
     }
 
-    // MARK: - Lyrics
+    // MARK: - Upgraded Lyrics Pipeline (v0.2.5)
 
-    func fetchLyric(song: MusicItem) async -> LyricSource? {
-        if let cached = lyricCache[song.key] {
+    /// Plugins available for manual lyric search: dedicated `lyric` search plugins first,
+    /// followed by all enabled plugins supporting `getLyric` + `search(music)`.
+    func lyricSearchTargets() -> [LyricSearchTarget] {
+        let enabled = manager.enabledPlugins.filter { $0.supportsMethod("search") }
+        let dedicated = enabled
+            .filter { $0.supportsSearch(.lyric) }
+            .map { LyricSearchTarget(platform: $0.platform, searchType: .lyric) }
+        let dedicatedSet = Set(dedicated.map(\.platform))
+        let fallback = enabled
+            .filter { !dedicatedSet.contains($0.platform) && $0.supportsMethod("getLyric") && $0.supportsSearch(.music) }
+            .map { LyricSearchTarget(platform: $0.platform, searchType: .music) }
+        return dedicated + fallback
+    }
+
+    /// Resolves lyrics in order: user-chosen -> cache -> own plugin -> alternative plugin -> cross-source smart match.
+    func fetchLyric(song: MusicItem, autoComplete: Bool = true) async -> LyricSource? {
+        if let chosen = chosenLyrics[song.key], chosen.hasDisplayableLines {
+            return chosen
+        }
+        if let cached = lyricCache[song.key], cached.hasDisplayableLines {
             return cached
         }
-        guard let host = manager.host(for: song.platform) else {
-            let fallback = LyricSource(rawLrc: song.raw.nonEmptyText("rawLrc"), translation: nil)
-            return fallback.isEmpty ? nil : fallback
+
+        // 1. Song's own plugin
+        if let ownFound = await fetchLyricDirect(platform: song.platform, song: song), ownFound.hasDisplayableLines {
+            lyricCache[song.key] = ownFound
+            return ownFound
         }
 
-        let reply = try? await host.call(method: "getLyric", args: [.object(song.raw)])
-        guard let obj = reply?.objectValue else {
-            let fallback = LyricSource(rawLrc: song.raw.nonEmptyText("rawLrc"), translation: nil)
-            return fallback.isEmpty ? nil : fallback
+        // 2. Alternative resolver plugin (if configured & supports getLyric)
+        if let own = manager.installedPlugin(for: song.platform),
+           let altName = own.meta.alternative,
+           altName != song.platform,
+           let alt = manager.installedPlugin(for: altName),
+           alt.enabled,
+           alt.supportsMethod("getLyric"),
+           let altFound = await fetchLyricDirect(platform: altName, song: song),
+           altFound.hasDisplayableLines {
+            lyricCache[song.key] = altFound
+            return altFound
         }
 
-        var rawLrc = obj.nonEmptyText("rawLrc") ?? song.raw.nonEmptyText("rawLrc")
-        let translation = obj.nonEmptyText("translation")
-        if obj.nonEmptyText("rawLrc") == nil && translation == nil {
-            if let link = obj.nonEmptyText("lrc") ?? song.raw.nonEmptyText("lrc"),
-               let downloaded = await downloadLyricText(from: link) {
-                rawLrc = downloaded
+        // 3. Cross-source smart auto-completion across other enabled plugins
+        if autoComplete, !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let cross = await fetchCrossSourceLyric(for: song), cross.hasDisplayableLines {
+                lyricCache[song.key] = cross
+                return cross
             }
         }
-        let result = LyricSource(rawLrc: rawLrc, translation: translation)
-        guard !result.isEmpty else { return nil }
-        lyricCache[song.key] = result
-        return result
+
+        return nil
+    }
+
+    /// Permanently binds the lyric of `match` (from manual lyric search) to `song`.
+    func chooseLyric(for song: MusicItem, from match: MusicItem) async -> LyricSource? {
+        let found: LyricSource?
+        if let cached = lyricCache[match.key], cached.hasDisplayableLines {
+            found = cached
+        } else {
+            found = await fetchLyricDirect(platform: match.platform, song: match)
+        }
+        guard let valid = found, valid.hasDisplayableLines else { return nil }
+        chosenLyrics[song.key] = valid
+        lyricCache[song.key] = valid
+        saveChosenLyrics()
+        return valid
+    }
+
+    func clearCaches() {
+        mediaCache.removeAll()
+        lyricCache.removeAll()
+        try? FileManager.default.removeItem(at: cacheURL)
+    }
+
+    func clearChosenLyrics() {
+        chosenLyrics.removeAll()
+        try? FileManager.default.removeItem(at: chosenLyricsURL)
+    }
+
+    func cachedMediaCount() -> Int {
+        mediaCache.count
+    }
+
+    private func fetchCrossSourceLyric(for song: MusicItem) async -> LyricSource? {
+        let searchers = manager.enabledPlugins.filter { plugin in
+            plugin.platform != song.platform &&
+            plugin.supportsMethod("getLyric") &&
+            plugin.supportsMethod("search") &&
+            plugin.supportsSearch(.music)
+        }.prefix(Self.maxCrossLyricPlugins)
+
+        guard !searchers.isEmpty else { return nil }
+        let firstArtist = splitFirstArtist(song.artist)
+        let query = [song.title.trimmingCharacters(in: .whitespacesAndNewlines), firstArtist]
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !query.isEmpty else { return nil }
+
+        var scoredCandidates: [(MusicItem, Double)] = []
+        for plugin in searchers {
+            if Task.isCancelled { return nil }
+            guard let page = try? await searchSongs(platform: plugin.platform, query: query, page: 1) else {
+                continue
+            }
+            for cand in page.items {
+                let score = scoreMatch(target: song, candidate: cand)
+                if score >= 0.55 {
+                    scoredCandidates.append((cand, score))
+                }
+            }
+        }
+
+        let top = scoredCandidates.sorted { $0.1 > $1.1 }.prefix(3)
+        for (cand, _) in top {
+            if Task.isCancelled { return nil }
+            if let found = await fetchLyricDirect(platform: cand.platform, song: cand), found.hasDisplayableLines {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func fetchLyricDirect(platform: String, song: MusicItem) async -> LyricSource? {
+        guard let host = manager.host(for: platform) else {
+            return await fallbackEmbeddedLyric(song)
+        }
+        let reply = try? await host.call(method: "getLyric", args: [.object(song.raw)])
+        guard let obj = reply?.objectValue else {
+            return await fallbackEmbeddedLyric(song)
+        }
+
+        var rawLrc = obj.nonEmptyText("rawLrc") ?? obj.nonEmptyText("lyric") ?? song.raw.nonEmptyText("rawLrc")
+        let translation = obj.nonEmptyText("translation") ?? obj.nonEmptyText("tlyric")
+        if rawLrc == nil && translation == nil {
+            if let link = obj.nonEmptyText("lrc") ?? song.raw.nonEmptyText("lrc") {
+                if link.lowercased().hasPrefix("http") {
+                    rawLrc = await downloadLyricText(from: link)
+                } else {
+                    rawLrc = link
+                }
+            }
+        }
+        let source = LyricSource(rawLrc: rawLrc, translation: translation)
+        return source.isEmpty ? nil : source
+    }
+
+    private func fallbackEmbeddedLyric(_ song: MusicItem) async -> LyricSource? {
+        if let raw = song.raw.nonEmptyText("rawLrc") {
+            return LyricSource(rawLrc: raw, translation: nil)
+        }
+        if let link = song.raw.nonEmptyText("lrc") {
+            let text = link.lowercased().hasPrefix("http") ? await downloadLyricText(from: link) : link
+            let source = LyricSource(rawLrc: text, translation: nil)
+            return source.isEmpty ? nil : source
+        }
+        return nil
+    }
+
+    private func normalizeText(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+            .filter { !$0.isWhitespace && !$0.isPunctuation }
+    }
+
+    private func splitFirstArtist(_ artist: String) -> String {
+        let separators = CharacterSet(charactersIn: "&、/,，")
+        return artist
+            .components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? ""
+    }
+
+    private func scoreMatch(target: MusicItem, candidate: MusicItem) -> Double {
+        let tTitle = normalizeText(target.title)
+        let cTitle = normalizeText(candidate.title)
+        guard !tTitle.isEmpty, !cTitle.isEmpty else { return 0 }
+
+        var score: Double = 0
+        if tTitle == cTitle {
+            score += 0.65
+        } else if cTitle.contains(tTitle) || tTitle.contains(cTitle) {
+            score += 0.45
+        } else {
+            return 0
+        }
+
+        let tArtist = normalizeText(splitFirstArtist(target.artist))
+        let cArtist = normalizeText(candidate.artist)
+        if !tArtist.isEmpty && !cArtist.isEmpty {
+            if cArtist.contains(tArtist) || tArtist.contains(cArtist) {
+                score += 0.35
+            }
+        } else {
+            score += 0.15
+        }
+        return score
     }
 
     // MARK: - Private Helpers
@@ -274,7 +463,6 @@ final class MusicCatalogService {
         return combined
     }
 
-    /// Extracts `user:pass@` basic auth into an `Authorization` header, matching MusicFree's `formatAuthUrl`.
     private func authorizedSource(url: String, headers: [String: String], quality: String) -> ResolvedMediaSource {
         guard var components = URLComponents(string: url),
               let user = components.user, !user.isEmpty,
@@ -328,6 +516,24 @@ final class MusicCatalogService {
             try data.write(to: cacheURL, options: [.atomic])
         } catch {
             // Non-fatal cache write error.
+        }
+    }
+
+    private func loadChosenLyrics() {
+        guard let data = try? Data(contentsOf: chosenLyricsURL),
+              let decoded = try? JSONDecoder().decode([String: LyricSource].self, from: data) else {
+            return
+        }
+        chosenLyrics = decoded
+    }
+
+    private func saveChosenLyrics() {
+        do {
+            try FileManager.default.createDirectory(at: chosenLyricsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(chosenLyrics)
+            try data.write(to: chosenLyricsURL, options: [.atomic])
+        } catch {
+            // Non-fatal persistence error.
         }
     }
 }

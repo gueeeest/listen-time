@@ -10,7 +10,7 @@ struct DiscoverView: View {
             categoriesVM: env.categoriesVM,
             rankingsVM: env.rankingsVM
         )
-        .navigationTitle(NSLocalizedString("discover.title", comment: ""))
+        .navigationTitle(NSLocalizedString("tab.listen", comment: ""))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             env.discoverVM.loadInitialIfNeeded()
@@ -67,6 +67,15 @@ private struct DiscoverHostView: View {
                 .buttonStyle(.plain)
             }
             Spacer()
+
+            NavigationLink {
+                SearchView()
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.body.weight(.medium))
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)

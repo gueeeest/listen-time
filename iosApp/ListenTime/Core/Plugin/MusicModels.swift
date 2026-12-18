@@ -291,7 +291,7 @@ enum MusicSearchType: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-struct MusicItem: Identifiable, Equatable, Hashable {
+struct MusicItem: Codable, Identifiable, Equatable, Hashable {
     let platform: String
     let id: String
     let title: String
@@ -323,7 +323,7 @@ struct MusicItem: Identifiable, Equatable, Hashable {
     }
 }
 
-struct MusicSheet: Identifiable, Equatable, Hashable {
+struct MusicSheet: Codable, Identifiable, Equatable, Hashable {
     let platform: String
     let id: String
     let title: String
@@ -451,13 +451,17 @@ struct ResolvedMediaSource: Codable, Equatable {
     let quality: String
 }
 
-struct LyricSource: Equatable {
+struct LyricSource: Codable, Equatable {
     let rawLrc: String?
     let translation: String?
 
     var isEmpty: Bool {
         (rawLrc ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         (translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var hasDisplayableLines: Bool {
+        !parseLrc(rawLrc).isEmpty || !parseLrc(translation).isEmpty
     }
 }
 
@@ -467,13 +471,18 @@ struct LyricLine: Identifiable, Equatable {
     let text: String
 }
 
-/// Parses standard LRC lyrics (multiple timestamps per line, `[offset:]`, and plain-text fallback).
+/// Parses standard LRC (`[mm:ss.xxxxxx]`), word-timed YRC/QRC/KRC (`[startMs,durationMs]...`),
+/// Base64-encoded LRC, HTML-escaped lyrics, inline word-timing tokens, and plain untimed lyrics.
+/// Mirrors upstream Listen Time v0.2.5 `parseLrc`.
 func parseLrc(_ text: String?) -> [LyricLine] {
     guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-    let rows = text.components(separatedBy: .newlines)
+    let noBom = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+    let decoded = decodeHtmlEntities(maybeDecodeBase64Lrc(noBom))
+    let rows = decoded.components(separatedBy: .newlines)
 
     let offsetRegex = try? NSRegularExpression(pattern: #"\[offset:\s*([+-]?\d+)\s*\]"#, options: [.caseInsensitive])
-    let timeRegex = try? NSRegularExpression(pattern: #"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]"#)
+    let timeRegex = try? NSRegularExpression(pattern: #"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,6}))?\]"#)
+    let msLineRegex = try? NSRegularExpression(pattern: #"^\[(\d{1,9})\s*,\s*(\d{1,9})\](.*)$"#)
     let metaRegex = try? NSRegularExpression(pattern: #"^\[[a-zA-Z#]+:.*\]$"#)
 
     var offsetMs: Double = 0
@@ -495,44 +504,100 @@ func parseLrc(_ text: String?) -> [LyricLine] {
     for row in rows {
         let trimmed = row.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { continue }
+
+        // 1. Standard LRC `[mm:ss.xxx]` (with optional inline word tokens)
         let fullRange = NSRange(row.startIndex..., in: row)
         let matches = timeRegex?.matches(in: row, range: fullRange) ?? []
-        if matches.isEmpty {
-            let metaRange = NSRange(trimmed.startIndex..., in: trimmed)
-            if metaRegex?.firstMatch(in: trimmed, range: metaRange) == nil {
-                plainRows.append(trimmed)
+        if !matches.isEmpty, let lastMatch = matches.last, let lastRange = Range(lastMatch.range, in: row) {
+            let lyricText = stripInlineWordTokens(String(row[lastRange.upperBound...]))
+            for match in matches {
+                guard let mRange = Range(match.range(at: 1), in: row),
+                      let sRange = Range(match.range(at: 2), in: row),
+                      let minutes = Double(row[mRange]),
+                      let seconds = Double(row[sRange]) else { continue }
+                var millis: Double = 0
+                if match.range(at: 3).location != NSNotFound, let fRange = Range(match.range(at: 3), in: row) {
+                    let frac = String(row[fRange])
+                    if frac.count == 1, let v = Double(frac) { millis = v * 100 }
+                    else if frac.count == 2, let v = Double(frac) { millis = v * 10 }
+                    else if let v = Double(frac.prefix(3)) { millis = v }
+                }
+                let totalMs = max(0, minutes * 60_000 + seconds * 1_000 + millis - offsetMs)
+                parsed.append((totalMs / 1000.0, lyricText))
             }
             continue
         }
-        guard let lastMatch = matches.last, let lastRange = Range(lastMatch.range, in: row) else { continue }
-        let lyricText = String(row[lastRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        for match in matches {
-            guard let mRange = Range(match.range(at: 1), in: row),
-                  let sRange = Range(match.range(at: 2), in: row),
-                  let minutes = Double(row[mRange]),
-                  let seconds = Double(row[sRange]) else { continue }
-            var millis: Double = 0
-            if match.range(at: 3).location != NSNotFound, let fRange = Range(match.range(at: 3), in: row) {
-                let frac = String(row[fRange])
-                if frac.count == 1, let v = Double(frac) { millis = v * 100 }
-                else if frac.count == 2, let v = Double(frac) { millis = v * 10 }
-                else if let v = Double(frac.prefix(3)) { millis = v }
+
+        // 2. YRC / QRC / KRC `[startMs,durationMs]...`
+        let trimmedRange = NSRange(trimmed.startIndex..., in: trimmed)
+        if let msMatch = msLineRegex?.firstMatch(in: trimmed, range: trimmedRange),
+           let startRange = Range(msMatch.range(at: 1), in: trimmed),
+           let wordsRange = Range(msMatch.range(at: 3), in: trimmed),
+           let startMs = Double(trimmed[startRange]) {
+            let words = stripInlineWordTokens(String(trimmed[wordsRange]))
+            if !words.isEmpty {
+                parsed.append((max(0, startMs - offsetMs) / 1000.0, words))
             }
-            let totalMs = max(0, minutes * 60_000 + seconds * 1_000 + millis - offsetMs)
-            parsed.append((totalMs / 1000.0, lyricText))
+            continue
         }
+
+        if metaRegex?.firstMatch(in: trimmed, range: trimmedRange) != nil {
+            continue
+        }
+        plainRows.append(stripInlineWordTokens(trimmed))
     }
 
     if parsed.isEmpty && !plainRows.isEmpty {
-        return plainRows.enumerated().map { idx, line in
-            LyricLine(id: idx, timeSeconds: 0, text: line)
-        }
+        return plainRows
+            .filter { !$0.isEmpty }
+            .enumerated()
+            .map { idx, line in LyricLine(id: idx, timeSeconds: 0, text: line) }
     }
 
     return parsed
         .sorted { $0.0 < $1.0 }
         .enumerated()
-        .map { idx, entry in
-            LyricLine(id: idx, timeSeconds: entry.0, text: entry.1)
-        }
+        .map { idx, entry in LyricLine(id: idx, timeSeconds: entry.0, text: entry.1) }
+}
+
+private func maybeDecodeBase64Lrc(_ input: String) -> String {
+    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count >= 24, !trimmed.contains("[") else { return input }
+    let compact = trimmed.filter { !$0.isWhitespace }
+    guard compact.count % 4 == 0,
+          let data = Data(base64Encoded: compact),
+          let decoded = String(data: data, encoding: .utf8),
+          (decoded.contains("[") || decoded.contains("\n")) else {
+        return input
+    }
+    return decoded
+}
+
+private func decodeHtmlEntities(_ text: String) -> String {
+    guard text.contains("&") else { return text }
+    return text
+        .replacingOccurrences(of: "&apos;", with: "'")
+        .replacingOccurrences(of: "&#39;", with: "'")
+        .replacingOccurrences(of: "&#58;", with: ":")
+        .replacingOccurrences(of: "&quot;", with: "\"")
+        .replacingOccurrences(of: "&lt;", with: "<")
+        .replacingOccurrences(of: "&gt;", with: ">")
+        .replacingOccurrences(of: "&#10;", with: "\n")
+        .replacingOccurrences(of: "&#13;", with: "")
+        .replacingOccurrences(of: "&amp;", with: "&")
+}
+
+private func stripInlineWordTokens(_ raw: String) -> String {
+    let inlineRegex = try? NSRegularExpression(pattern: #"\(\s*-?\d+\s*,\s*-?\d+(?:\s*,\s*-?\d+)?\s*\)|<\s*-?\d+\s*,\s*-?\d+(?:\s*,\s*-?\d+)?\s*>"#)
+    let bareRegex = try? NSRegularExpression(pattern: #"^\s*-?\d+\s*,\s*-?\d+(?:\s*,\s*-?\d+)?\s*$"#)
+    var value = raw
+    if let inlineRegex {
+        let range = NSRange(value.startIndex..., in: value)
+        value = inlineRegex.stringByReplacingMatches(in: value, range: range, withTemplate: "")
+    }
+    if let bareRegex {
+        let range = NSRange(value.startIndex..., in: value)
+        value = bareRegex.stringByReplacingMatches(in: value, range: range, withTemplate: "")
+    }
+    return value.trimmingCharacters(in: .whitespacesAndNewlines)
 }

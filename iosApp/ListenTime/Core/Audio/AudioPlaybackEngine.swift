@@ -26,6 +26,8 @@ final class AudioPlaybackEngine: ObservableObject {
     private let core: ListenTimeCoreContainer
     private let store: LocalPlaybackStore
     private let musicCatalog: MusicCatalogService
+    private let libraryStore: UserLibraryStore
+    private let settings: AppSettingsStore
 
     private let player = AVPlayer()
     private var timeObserver: Any?
@@ -105,10 +107,20 @@ final class AudioPlaybackEngine: ObservableObject {
         }
     }
 
-    init(core: ListenTimeCoreContainer, store: LocalPlaybackStore, musicCatalog: MusicCatalogService) {
+    init(
+        core: ListenTimeCoreContainer,
+        store: LocalPlaybackStore,
+        musicCatalog: MusicCatalogService,
+        libraryStore: UserLibraryStore,
+        settings: AppSettingsStore
+    ) {
         self.core = core
         self.store = store
         self.musicCatalog = musicCatalog
+        self.libraryStore = libraryStore
+        self.settings = settings
+        self.playbackRate = settings.defaultAudiobookSpeed
+        self.musicQuality = settings.defaultMusicQuality
         configureAudioSession(for: .audiobook)
         configureRemoteCommands()
         observePlayerEvents()
@@ -126,21 +138,27 @@ final class AudioPlaybackEngine: ObservableObject {
         lyricTask = nil
         queue = tracks
         currentIndex = index
-        currentSkip = skip ?? SavedAlbumSkip(introSeconds: 0, outroSeconds: 0)
+        currentSkip = skip ?? SavedAlbumSkip(
+            introSeconds: settings.defaultIntroSkipSeconds,
+            outroSeconds: settings.defaultOutroSkipSeconds
+        )
         loadCurrentTrack()
     }
 
     func playMusic(songs: [MusicItem], startAt index: Int, quality: String? = nil) {
         guard songs.indices.contains(index) else { return }
-        if let quality {
-            musicQuality = quality
-        }
+        musicQuality = quality ?? settings.defaultMusicQuality
         activeKind = .music
         currentTrack = nil
         currentAuthorization = nil
         musicQueue = songs
         musicIndex = index
         loadCurrentSong()
+    }
+
+    func applyChosenLyric(_ source: LyricSource) {
+        currentLyrics = parseLrc(source.rawLrc)
+        isLoadingLyrics = false
     }
 
     func setMusicQuality(_ quality: String) {
@@ -355,6 +373,16 @@ final class AudioPlaybackEngine: ObservableObject {
 
                 self.player.playImmediately(atRate: self.playbackRate)
                 self.isPlaying = true
+                self.libraryStore.recordAudiobook(
+                    albumId: auth.track.albumId,
+                    albumTitle: auth.track.albumTitle,
+                    trackId: auth.track.id,
+                    trackTitle: auth.track.title,
+                    artist: auth.track.artist,
+                    coverUrl: auth.track.coverUrl,
+                    positionSeconds: self.positionSeconds,
+                    durationSeconds: self.durationSeconds
+                )
                 self.startMeterLoop()
                 self.updateNowPlayingInfo()
             } catch is CancellationException {
@@ -387,13 +415,16 @@ final class AudioPlaybackEngine: ObservableObject {
         durationSeconds = song.durationSeconds
 
         // Fetch lyrics concurrently without blocking audio playback.
+        let shouldAutoComplete = settings.autoCompleteLyrics
         lyricTask = Task { [weak self] in
             guard let self else { return }
-            let source = await self.musicCatalog.fetchLyric(song: song)
+            let source = await self.musicCatalog.fetchLyric(song: song, autoComplete: shouldAutoComplete)
             guard !Task.isCancelled else { return }
             self.currentLyrics = parseLrc(source?.rawLrc)
             self.isLoadingLyrics = false
         }
+
+        libraryStore.recordSong(song)
 
         openTask = Task { [weak self] in
             guard let self else { return }
@@ -695,6 +726,16 @@ final class AudioPlaybackEngine: ObservableObject {
         lastSavedAt = now
         let pos = positionSeconds
         let dur = durationSeconds
+        libraryStore.recordAudiobook(
+            albumId: track.albumId,
+            albumTitle: track.albumTitle,
+            trackId: track.id,
+            trackTitle: track.title,
+            artist: track.artist,
+            coverUrl: track.coverUrl,
+            positionSeconds: pos,
+            durationSeconds: dur
+        )
         Task { [store] in
             await store.saveProgress(
                 albumId: track.albumId,

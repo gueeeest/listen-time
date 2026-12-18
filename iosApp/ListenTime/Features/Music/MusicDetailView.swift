@@ -20,18 +20,20 @@ struct MusicDetailView: View {
     let target: MusicDetailTarget
 
     var body: some View {
-        MusicDetailHostView(target: target, catalog: env.musicCatalog)
+        MusicDetailHostView(target: target, catalog: env.musicCatalog, library: env.libraryStore)
     }
 }
 
 private struct MusicDetailHostView: View {
     @EnvironmentObject private var player: AudioPlaybackEngine
+    @ObservedObject var library: UserLibraryStore
     @StateObject private var vm: MusicDetailViewModel
     @State private var started = false
     let target: MusicDetailTarget
 
-    init(target: MusicDetailTarget, catalog: MusicCatalogService) {
+    init(target: MusicDetailTarget, catalog: MusicCatalogService, library: UserLibraryStore) {
         self.target = target
+        self.library = library
         _vm = StateObject(wrappedValue: MusicDetailViewModel(target: target, catalog: catalog))
     }
 
@@ -106,15 +108,31 @@ private struct MusicDetailHostView: View {
                     .lineLimit(3)
             }
 
-            if !vm.songs.isEmpty {
-                Button {
-                    player.playMusic(songs: vm.songs, startAt: 0)
-                } label: {
-                    Label(NSLocalizedString("music.play_all", comment: ""), systemImage: "play.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+            HStack(spacing: 10) {
+                if !vm.songs.isEmpty {
+                    Button {
+                        player.playMusic(songs: vm.songs, startAt: 0)
+                    } label: {
+                        Label(NSLocalizedString("music.play_all", comment: ""), systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .buttonStyle(.borderedProminent)
+
+                if case .sheet(let sheet, _) = target {
+                    let starred = library.isStarred(sheet)
+                    Button {
+                        library.toggleStar(sheet)
+                    } label: {
+                        Label(
+                            NSLocalizedString(starred ? "library.starred" : "library.star_sheet", comment: ""),
+                            systemImage: starred ? "star.fill" : "star"
+                        )
+                        .font(.subheadline.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -147,16 +165,29 @@ private struct MusicDetailHostView: View {
         } else {
             Section {
                 ForEach(Array(vm.songs.enumerated()), id: \.element.key) { index, song in
-                    Button {
-                        player.playMusic(songs: vm.songs, startAt: index)
-                    } label: {
-                        MusicSongRowView(
-                            index: index + 1,
-                            song: song,
-                            isCurrent: player.activeKind == .music && player.currentSong?.key == song.key
-                        )
+                    HStack(spacing: 8) {
+                        Button {
+                            player.playMusic(songs: vm.songs, startAt: index)
+                        } label: {
+                            MusicSongRowView(
+                                index: index + 1,
+                                song: song,
+                                isCurrent: player.activeKind == .music && player.currentSong?.key == song.key
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            library.toggleLike(song)
+                        } label: {
+                            let liked = library.isLiked(song)
+                            Image(systemName: liked ? "heart.fill" : "heart")
+                                .font(.subheadline)
+                                .foregroundColor(liked ? .pink : .secondary)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 if !vm.isEnd {
