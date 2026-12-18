@@ -3,24 +3,13 @@ import ListenTimeCore
 
 struct DiscoverView: View {
     @EnvironmentObject private var env: AppEnvironment
-    @State private var viewModel: DiscoverViewModel?
 
     var body: some View {
-        Group {
-            if let vm = viewModel {
-                DiscoverContentView(vm: vm)
-            } else {
-                ProgressView(NSLocalizedString("common.loading", comment: ""))
+        DiscoverContentView(vm: env.discoverVM)
+            .navigationTitle(NSLocalizedString("discover.title", comment: ""))
+            .onAppear {
+                env.discoverVM.loadInitialIfNeeded()
             }
-        }
-        .navigationTitle(NSLocalizedString("discover.title", comment: ""))
-        .task {
-            if viewModel == nil {
-                let vm = DiscoverViewModel(core: env.core)
-                viewModel = vm
-                await vm.loadInitial()
-            }
-        }
     }
 }
 
@@ -46,10 +35,22 @@ private struct DiscoverContentView: View {
                         Text(error)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
                         Button(NSLocalizedString("common.retry", comment: "")) {
-                            Task { await vm.reload() }
+                            vm.reload()
                         }
                         .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 48)
+                } else if vm.sections.isEmpty {
+                    VStack(spacing: 12) {
+                        Text(NSLocalizedString("common.empty", comment: ""))
+                            .foregroundStyle(.secondary)
+                        Button(NSLocalizedString("common.retry", comment: "")) {
+                            vm.reload()
+                        }
+                        .buttonStyle(.bordered)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 48)
@@ -62,7 +63,7 @@ private struct DiscoverContentView: View {
             .padding(.bottom, 100)
         }
         .refreshable {
-            await vm.reload()
+            await vm.reloadAsync()
         }
     }
 
@@ -72,7 +73,7 @@ private struct DiscoverContentView: View {
                 ForEach(vm.channels, id: \.pageId) { channel in
                     let selected = vm.selectedChannelId == channel.pageId
                     Button(channel.title) {
-                        Task { await vm.selectChannel(channel) }
+                        vm.selectChannel(channel)
                     }
                     .font(.subheadline.weight(selected ? .semibold : .regular))
                     .padding(.horizontal, 14)
@@ -93,7 +94,7 @@ private struct DiscoverContentView: View {
                 ForEach(vm.tabs, id: \.tabId) { tab in
                     let selected = vm.selectedTabId == tab.tabId
                     Button(tab.title) {
-                        Task { await vm.selectTab(tab) }
+                        vm.selectTab(tab)
                     }
                     .font(.caption.weight(selected ? .semibold : .regular))
                     .padding(.horizontal, 12)

@@ -6,25 +6,30 @@ struct AlbumDetailView: View {
     let albumId: String
     let initialTitle: String
 
-    @State private var viewModel: AlbumDetailViewModel?
+    var body: some View {
+        AlbumDetailHost(albumId: albumId, initialTitle: initialTitle, core: env.core, store: env.playbackStore)
+    }
+}
+
+private struct AlbumDetailHost: View {
+    let initialTitle: String
+    @StateObject private var vm: AlbumDetailViewModel
+    @State private var loaded = false
+
+    init(albumId: String, initialTitle: String, core: ListenTimeCoreContainer, store: LocalPlaybackStore) {
+        self.initialTitle = initialTitle
+        _vm = StateObject(wrappedValue: AlbumDetailViewModel(albumId: albumId, core: core, store: store))
+    }
 
     var body: some View {
-        Group {
-            if let vm = viewModel {
-                AlbumDetailContent(vm: vm)
-            } else {
-                ProgressView(NSLocalizedString("common.loading", comment: ""))
+        AlbumDetailContent(vm: vm)
+            .navigationTitle(vm.detail?.album.title ?? initialTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                guard !loaded else { return }
+                loaded = true
+                Task { await vm.load() }
             }
-        }
-        .navigationTitle(viewModel?.detail?.album.title ?? initialTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if viewModel == nil {
-                let vm = AlbumDetailViewModel(albumId: albumId, core: env.core, store: env.playbackStore)
-                viewModel = vm
-                await vm.load()
-            }
-        }
     }
 }
 
@@ -40,7 +45,16 @@ private struct AlbumDetailContent: View {
                 }
             }
 
-            if let error = vm.errorMessage, vm.tracks.isEmpty {
+            if vm.isLoading && vm.tracks.isEmpty {
+                Section {
+                    HStack {
+                        Spacer()
+                        ProgressView(NSLocalizedString("common.loading", comment: ""))
+                        Spacer()
+                    }
+                    .padding(.vertical, 20)
+                }
+            } else if let error = vm.errorMessage, vm.tracks.isEmpty {
                 Section {
                     VStack(spacing: 12) {
                         Text(error).foregroundStyle(.secondary)

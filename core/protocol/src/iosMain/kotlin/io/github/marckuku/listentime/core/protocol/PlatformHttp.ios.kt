@@ -53,8 +53,8 @@ internal class NsUrlSessionExecutor(private val writeTimeoutSeconds: Long = 25) 
             HTTPCookieStorage = null
             HTTPShouldSetCookies = false
             URLCache = null
-            timeoutIntervalForRequest = 25.0
-            timeoutIntervalForResource = maxOf(25.0, writeTimeoutSeconds.toDouble())
+            timeoutIntervalForRequest = 15.0
+            timeoutIntervalForResource = maxOf(15.0, writeTimeoutSeconds.toDouble())
         },
         delegate = delegate,
         delegateQueue = null,

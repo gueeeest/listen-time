@@ -149,18 +149,21 @@ class ListenTimeCoreContainer(storage: RawAccountStorage) {
         ledger.load()
     }
 
+    fun currentAccountsSnapshot(): IosAccountsSnapshot = toIosSnapshot(accounts.state.value)
+
     fun observeAccounts(onChange: (IosAccountsSnapshot) -> Unit): FlowSubscription {
         val job = scope.launch {
             accounts.state.collect { state ->
-                val snapshot = when (state) {
-                    AccountsState.Loading -> IosAccountsSnapshot(isLoading = true, isUnavailable = false, accounts = emptyList(), autoClaim = false)
-                    AccountsState.Unavailable -> IosAccountsSnapshot(isLoading = false, isUnavailable = true, accounts = emptyList(), autoClaim = false)
-                    is AccountsState.Ready -> IosAccountsSnapshot(isLoading = false, isUnavailable = false, accounts = state.accounts, autoClaim = state.autoClaim)
-                }
-                onChange(snapshot)
+                onChange(toIosSnapshot(state))
             }
         }
         return FlowSubscription(job)
+    }
+
+    private fun toIosSnapshot(state: AccountsState): IosAccountsSnapshot = when (state) {
+        AccountsState.Loading -> IosAccountsSnapshot(isLoading = true, isUnavailable = false, accounts = emptyList(), autoClaim = false)
+        AccountsState.Unavailable -> IosAccountsSnapshot(isLoading = false, isUnavailable = true, accounts = emptyList(), autoClaim = false)
+        is AccountsState.Ready -> IosAccountsSnapshot(isLoading = false, isUnavailable = false, accounts = state.accounts, autoClaim = state.autoClaim)
     }
 
     // region Swift convenience wrappers (avoiding default-argument friction in Objective-C/Swift interop)

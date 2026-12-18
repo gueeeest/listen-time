@@ -10,8 +10,8 @@ struct ListenTimeApp: App {
             RootTabView(showPlayerSheet: $showPlayerSheet)
                 .environmentObject(env)
                 .environmentObject(env.player)
-                .task {
-                    await env.bootstrapIfNeeded()
+                .onAppear {
+                    Task { await env.bootstrapIfNeeded() }
                 }
                 .sheet(isPresented: $showPlayerSheet) {
                     PlayerSheetView()

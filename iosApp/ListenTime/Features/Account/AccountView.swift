@@ -3,22 +3,13 @@ import ListenTimeCore
 
 struct AccountView: View {
     @EnvironmentObject private var env: AppEnvironment
-    @State private var viewModel: AccountViewModel?
 
     var body: some View {
-        Group {
-            if let vm = viewModel {
-                AccountContentView(vm: vm)
-            } else {
-                ProgressView(NSLocalizedString("common.loading", comment: ""))
+        AccountContentView(vm: env.accountVM)
+            .navigationTitle(NSLocalizedString("account.title", comment: ""))
+            .onAppear {
+                Task { await env.bootstrapIfNeeded() }
             }
-        }
-        .navigationTitle(NSLocalizedString("account.title", comment: ""))
-        .task {
-            if viewModel == nil {
-                viewModel = AccountViewModel(core: env.core)
-            }
-        }
     }
 }
 

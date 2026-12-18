@@ -3,11 +3,16 @@ import Foundation
 import ListenTimeCore
 
 /// Application-wide dependency container shared across all SwiftUI scenes via `@EnvironmentObject`.
+/// Holds top-level tab ViewModels upfront so tabs render immediately without empty placeholder spinners.
 @MainActor
 final class AppEnvironment: ObservableObject {
     let core: ListenTimeCoreContainer
     let playbackStore: LocalPlaybackStore
     let player: AudioPlaybackEngine
+
+    let discoverVM: DiscoverViewModel
+    let searchVM: SearchViewModel
+    let accountVM: AccountViewModel
 
     @Published private(set) var accountsSnapshot = IosAccountsSnapshot(
         isLoading: true,
@@ -25,6 +30,9 @@ final class AppEnvironment: ObservableObject {
         self.core = container
         self.playbackStore = store
         self.player = AudioPlaybackEngine(core: container, store: store)
+        self.discoverVM = DiscoverViewModel(core: container)
+        self.searchVM = SearchViewModel(core: container)
+        self.accountVM = AccountViewModel(core: container)
     }
 
     func bootstrapIfNeeded() async {
@@ -36,5 +44,6 @@ final class AppEnvironment: ObservableObject {
             }
         }
         try? await core.bootstrap()
+        accountsSnapshot = core.currentAccountsSnapshot()
     }
 }

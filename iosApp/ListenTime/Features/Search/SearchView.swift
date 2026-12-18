@@ -3,24 +3,13 @@ import ListenTimeCore
 
 struct SearchView: View {
     @EnvironmentObject private var env: AppEnvironment
-    @State private var viewModel: SearchViewModel?
 
     var body: some View {
-        Group {
-            if let vm = viewModel {
-                SearchContentView(vm: vm)
-            } else {
-                ProgressView(NSLocalizedString("common.loading", comment: ""))
+        SearchContentView(vm: env.searchVM)
+            .navigationTitle(NSLocalizedString("search.title", comment: ""))
+            .onAppear {
+                Task { await env.searchVM.loadHotWordsIfNeeded() }
             }
-        }
-        .navigationTitle(NSLocalizedString("search.title", comment: ""))
-        .task {
-            if viewModel == nil {
-                let vm = SearchViewModel(core: env.core)
-                viewModel = vm
-                await vm.loadHotWordsIfNeeded()
-            }
-        }
     }
 }
 
