@@ -26,6 +26,16 @@ on:
       - 'build.gradle.kts'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub macOS runner label'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-latest
 
 permissions:
   contents: read
@@ -36,7 +46,9 @@ concurrency:
 
 jobs:
   kmp-and-ios:
-    runs-on: macos-latest
+    # Default to Intel macOS pool to avoid GitHub's arm64 macOS queue capacity cancellations.
+    # Cross-compiles the exact same arm64 iOS device XCFramework and unsigned arm64 IPA.
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,11 +61,16 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Run KMP JVM and iOS Simulator unit tests
+      - name: Run checkUiText and KMP JVM unit tests
         run: >
           ./gradlew
           checkUiText
           :core:model:jvmTest :core:account:jvmTest :core:protocol:jvmTest
+
+      - name: Run KMP iOS Simulator tests (arm64 runner only)
+        if: runner.arch == 'ARM64'
+        run: >
+          ./gradlew
           :core:model:iosSimulatorArm64Test :core:account:iosSimulatorArm64Test :core:protocol:iosSimulatorArm64Test
 
       - name: Build Release ListenTimeCore XCFramework
