@@ -64,6 +64,8 @@ data class HttpTtsSource(
     val speakers: List<HttpTtsSpeaker> = emptyList(),
     /** Parsed native emotion catalog (populated from `emotionsJson` / `emotions`). */
     val emotions: List<HttpTtsEmotion> = emptyList(),
+    /** Optional remote link this source was imported from, used for one-tap refresh & voice diffing. */
+    val importUrl: String? = null,
     val lastUpdateTime: Long = System.currentTimeMillis(),
 ) : BaseBookSource {
 
@@ -87,6 +89,8 @@ data class HttpTtsSource(
         (!loginUi.isNullOrBlank() && !loginUi.equals("null", ignoreCase = true)) || !getLoginJs().isNullOrBlank()
 
     fun hasSpeakers(): Boolean = speakers.isNotEmpty()
+
+    fun hasImportUrl(): Boolean = !importUrl.isNullOrBlank()
 
     fun activeSpeaker(): HttpTtsSpeaker? {
         if (speakers.isEmpty()) return null

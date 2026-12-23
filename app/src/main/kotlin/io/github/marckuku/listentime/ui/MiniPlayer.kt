@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,9 +54,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.marckuku.listentime.R
+import io.github.marckuku.listentime.core.designsystem.LocalWindowSpec
 import io.github.marckuku.listentime.core.designsystem.XmPreview
 import io.github.marckuku.listentime.core.designsystem.XmPreviews
 import io.github.marckuku.listentime.core.media.NowPlaying
@@ -164,10 +167,17 @@ fun MiniPlayer(
         bar.enter.snapTo(0f)
     }
 
+    val windowSpec = LocalWindowSpec.current
+    val widthConstraint = if (windowSpec.miniPlayerMaxWidth != Dp.Unspecified) {
+        Modifier.widthIn(max = windowSpec.miniPlayerMaxWidth)
+    } else {
+        Modifier
+    }
     Row(
         modifier = modifier
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = DockMargin, vertical = DockGap)
+            .then(widthConstraint)
             .fillMaxWidth()
             .heightIn(min = DockHeight)
             .frostedDock(24.dp)
@@ -284,8 +294,16 @@ fun MiniPlayer(
                 Modifier.graphicsLayer { translationX = bar.enter.value + bar.drag },
             )
         }
-        // The two buttons sit together at the end: the queue keeps the edge, play moves over to it.
+        // On tablets, expose direct previous/next skip keys alongside play and queue for effortless large-screen reach.
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (windowSpec.useSideNav && active) {
+                val prevDesc = stringResource(
+                    if (now.holder == PlaybackHolder.Episode) R.string.player_previous_episode else R.string.music_previous,
+                )
+                IconButton(onClick = { arbiter?.previousItem() }) {
+                    Icon(XmIcons.Filled.SkipPrevious, contentDescription = prevDesc, modifier = Modifier.size(22.dp))
+                }
+            }
             PlayProgressButton(
                 active = active,
                 retry = phase == PlaybackPhase.Failed,
@@ -293,6 +311,14 @@ fun MiniPlayer(
                 progress = progress.takeIf { now.durationMs > 0 },
                 onClick = toggle,
             )
+            if (windowSpec.useSideNav && active) {
+                val nextDesc = stringResource(
+                    if (now.holder == PlaybackHolder.Episode) R.string.player_next_episode else R.string.music_next,
+                )
+                IconButton(onClick = { arbiter?.next() }) {
+                    Icon(XmIcons.Filled.SkipNext, contentDescription = nextDesc, modifier = Modifier.size(22.dp))
+                }
+            }
             // The queue opens from here for both kinds, as in QQ音乐 and 喜马拉雅. While the album's queue is still
             // being read there is nothing to open yet, so the same place shows that it is on its way.
             if (loadingQueue) {

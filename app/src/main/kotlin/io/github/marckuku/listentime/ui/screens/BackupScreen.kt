@@ -1,7 +1,7 @@
 package io.github.marckuku.listentime.ui.screens
 
-import io.github.marckuku.listentime.ui.components.softVerticalScroll
 import android.net.Uri
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +14,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +34,7 @@ import io.github.marckuku.listentime.backup.BackupError
 import io.github.marckuku.listentime.backup.BackupException
 import io.github.marckuku.listentime.backup.BackupManager
 import io.github.marckuku.listentime.backup.BackupPreview
+import io.github.marckuku.listentime.core.book.LocalBooksStats
 import io.github.marckuku.listentime.core.designsystem.XmAlertDialog
 import io.github.marckuku.listentime.core.designsystem.XmLayout
 import io.github.marckuku.listentime.ui.components.BrowsePage
@@ -41,6 +44,7 @@ import io.github.marckuku.listentime.ui.components.SplicedSettingsGroup
 import io.github.marckuku.listentime.ui.components.SplicedSettingsRow
 import io.github.marckuku.listentime.ui.components.XmSwitch
 import io.github.marckuku.listentime.ui.components.rememberSettingsSplicedPalette
+import io.github.marckuku.listentime.ui.components.softVerticalScroll
 import io.github.marckuku.listentime.ui.icons.XmIcons
 import java.time.Instant
 import java.time.LocalDate
@@ -53,8 +57,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 备份与恢复: exports and restores a ZIP archive containing settings, glossaries, library, download records, and
- * optionally account logins. Always previews archive contents before restoring and leaves playback/downloads paused.
+ * 备份与恢复: exports and restores a ZIP archive containing settings, glossaries, library, music plugins & routing,
+ * reading data (bookshelf, sources, RSS, settings, purification, HTTP TTS), download records, and optionally local
+ * TXT/EPUB files and account logins. Always previews archive contents before restoring and leaves playback/downloads paused.
  */
 @Composable
 internal fun BackupPage(
@@ -65,10 +70,22 @@ internal fun BackupPage(
     val scope = rememberCoroutineScope()
 
     var includeLogins by rememberSaveable { mutableStateOf(false) }
+    var includeLocalBooks by rememberSaveable { mutableStateOf(false) }
     var confirmExportLogins by rememberSaveable { mutableStateOf(false) }
+    var localStats by remember { mutableStateOf(LocalBooksStats(0, 0L)) }
     var busy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var pendingDraft by remember { mutableStateOf<BackupDraft?>(null) }
+
+    LaunchedEffect(backup) {
+        localStats = runCatching { backup.localBooksStats() }.getOrDefault(LocalBooksStats(0, 0L))
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingDraft?.cleanup()
+        }
+    }
 
     val exportSuccessText = stringResource(R.string.backup_export_saved)
     val restoreSuccessText = stringResource(R.string.backup_restore_done)
@@ -95,11 +112,16 @@ internal fun BackupPage(
             busy = true
             statusMessage = null
             try {
-                val bytes = backup.export(includeAccounts = includeLogins)
                 withContext(Dispatchers.IO) {
                     val output = context.contentResolver.openOutputStream(uri)
                         ?: throw BackupException(BackupError.WriteFailed)
-                    output.use { it.write(bytes) }
+                    output.use {
+                        backup.exportToStream(
+                            output = it,
+                            includeAccounts = includeLogins,
+                            includeLocalBooks = includeLocalBooks,
+                        )
+                    }
                 }
                 statusMessage = exportSuccessText
             } catch (cancelled: CancellationException) {
@@ -118,6 +140,8 @@ internal fun BackupPage(
             busy = true
             statusMessage = null
             try {
+                pendingDraft?.cleanup()
+                pendingDraft = null
                 val draft = withContext(Dispatchers.IO) {
                     val input = context.contentResolver.openInputStream(uri)
                         ?: throw BackupException(BackupError.ReadFailed)
@@ -136,7 +160,10 @@ internal fun BackupPage(
 
     fun launchExport() {
         val date = LocalDate.now().toString()
-        val suffix = if (includeLogins) "-accounts" else ""
+        val suffix = buildString {
+            if (includeLogins) append("-accounts")
+            if (includeLocalBooks) append("-books")
+        }
         createDocument.launch("ListenTime-$date$suffix.zip")
     }
 
@@ -156,6 +183,28 @@ internal fun BackupPage(
                         checked = includeLogins,
                         onClick = { includeLogins = !includeLogins },
                         trailing = { XmSwitch(checked = includeLogins, onCheckedChange = null, enabled = !busy) },
+                    )
+                }
+                item { shape ->
+                    val localSupporting = if (localStats.count > 0) {
+                        stringResource(
+                            R.string.backup_include_local_books_stats,
+                            localStats.count,
+                            Formatter.formatShortFileSize(context, localStats.totalBytes),
+                        )
+                    } else {
+                        stringResource(R.string.backup_include_local_books_hint)
+                    }
+                    SplicedSettingsRow(
+                        shape = shape,
+                        title = stringResource(R.string.backup_include_local_books),
+                        icon = XmIcons.Outlined.MenuBook,
+                        tone = SettingsTone.Book,
+                        supporting = localSupporting,
+                        enabled = !busy,
+                        checked = includeLocalBooks,
+                        onClick = { includeLocalBooks = !includeLocalBooks },
+                        trailing = { XmSwitch(checked = includeLocalBooks, onCheckedChange = null, enabled = !busy) },
                     )
                 }
                 item { shape ->
@@ -236,7 +285,10 @@ internal fun BackupPage(
     if (draft != null) {
         BackupPreviewDialog(
             preview = draft.preview,
-            onDismiss = { pendingDraft = null },
+            onDismiss = {
+                draft.cleanup()
+                pendingDraft = null
+            },
             onConfirm = {
                 pendingDraft = null
                 scope.launch {
@@ -244,6 +296,7 @@ internal fun BackupPage(
                     statusMessage = null
                     try {
                         backup.restore(draft)
+                        localStats = runCatching { backup.localBooksStats() }.getOrDefault(LocalBooksStats(0, 0L))
                         statusMessage = restoreSuccessText
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -264,6 +317,15 @@ private fun BackupPreviewDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val booksSep = stringResource(R.string.backup_preview_books_sep)
+    val bookParts = buildList {
+        if (preview.bookCount > 0) add(stringResource(R.string.backup_preview_books_shelf, preview.bookCount))
+        if (preview.bookSourceCount > 0) add(stringResource(R.string.backup_preview_books_sources, preview.bookSourceCount))
+        if (preview.bookRssCount > 0) add(stringResource(R.string.backup_preview_books_rss, preview.bookRssCount))
+        if (preview.bookReplaceRuleCount > 0) add(stringResource(R.string.backup_preview_books_rules, preview.bookReplaceRuleCount))
+        if (preview.bookHttpTtsCount > 0) add(stringResource(R.string.backup_preview_books_tts, preview.bookHttpTtsCount))
+    }
+
     val lines = buildList {
         formatExportTime(preview.exportTime)?.let { time ->
             add(stringResource(R.string.backup_preview_time, time))
@@ -288,6 +350,20 @@ private fun BackupPreviewDialog(
                     preview.sheetCount + preview.starredSheetCount,
                 ),
             )
+        }
+        when {
+            preview.pluginCount > 0 && preview.pluginSubscriptionCount > 0 ->
+                add(stringResource(R.string.backup_preview_plugins_with_subs, preview.pluginCount, preview.pluginSubscriptionCount))
+            preview.pluginCount > 0 ->
+                add(stringResource(R.string.backup_preview_plugins, preview.pluginCount))
+            preview.pluginSubscriptionCount > 0 ->
+                add(stringResource(R.string.backup_preview_plugin_subs_only, preview.pluginSubscriptionCount))
+        }
+        if (bookParts.isNotEmpty()) {
+            add(stringResource(R.string.backup_preview_books, bookParts.joinToString(booksSep)))
+        }
+        if (preview.localBookCount > 0) {
+            add(stringResource(R.string.backup_preview_local_books, preview.localBookCount))
         }
         if (preview.downloadCount > 0) {
             add(stringResource(R.string.backup_preview_downloads, preview.downloadCount))

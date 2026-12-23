@@ -33,6 +33,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.marckuku.listentime.R
 import io.github.marckuku.listentime.core.book.BookManager
 import io.github.marckuku.listentime.core.book.ProcessedChapter
+import io.github.marckuku.listentime.core.book.ai.CandidatePurifyRule
+import io.github.marckuku.listentime.core.book.ai.SmartPurifyEngine
 import io.github.marckuku.listentime.core.book.model.Book
 import io.github.marckuku.listentime.core.book.model.BookChapter
 import io.github.marckuku.listentime.core.book.store.Purification
@@ -90,6 +92,7 @@ internal fun PurificationSheet(
     chapter: BookChapter? = null,
     content: ProcessedChapter? = null,
     selectedText: String = "",
+    onBeforeNavigate: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val store = manager.replaceRules
@@ -116,6 +119,14 @@ internal fun PurificationSheet(
     var message by remember { mutableIntStateOf(0) }
     var writing by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf<List<ReplaceRule>>(emptyList()) }
+    val aiConfig = manager.aiSettings?.config?.collectAsStateWithLifecycle()?.value
+    val hasChapterContext = manager.aiClient != null && book != null && chapter != null && content != null
+    val smartScanReason = aiRequirementReason(aiConfig, featureEnabled = aiConfig?.smartPurifyEnabled == true)
+    var promptScanReason by remember { mutableStateOf<AiRequirementReason?>(null) }
+    var scanningChapter by remember { mutableStateOf(false) }
+    var scanCandidates by remember { mutableStateOf<List<CandidatePurifyRule>?>(null) }
+    var scanSelected by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var scanError by remember { mutableStateOf(false) }
     val createFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
             message = withContext(Dispatchers.IO) {
@@ -177,11 +188,94 @@ internal fun PurificationSheet(
         }
         return
     }
+    scanCandidates?.let { candidates ->
+        FloatingSheet(onDismiss = { scanCandidates = null }, verticalSpacing = 12.dp) { dismiss ->
+            FloatingSheetHeader(
+                title = stringResource(R.string.ai_purify_scan_title),
+                onDismiss = dismiss,
+            )
+            if (candidates.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.ai_purify_scan_clean),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(candidates, key = { it.rule.id }) { item ->
+                        val checked = item.rule.id in scanSelected
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .quietClickable(role = Role.Checkbox) {
+                                    scanSelected = if (checked) scanSelected - item.rule.id else scanSelected + item.rule.id
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = null)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = item.rule.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(stringResource(R.string.purify_hits, item.hitCount))
+                                            if (item.sampleMatch.isNotBlank()) {
+                                                append(" · ")
+                                                append(item.sampleMatch)
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val chosenRules = candidates.filter { it.rule.id in scanSelected }.map { it.rule }
+                    SettingsPillButton(
+                        label = stringResource(R.string.ai_purify_import_count, chosenRules.size),
+                        primary = true,
+                        enabled = chosenRules.isNotEmpty(),
+                        onClick = {
+                            save({ scanCandidates = null; filter = Filter.Effective }) { it.merge(chosenRules) }
+                        },
+                    )
+                }
+            }
+        }
+        return
+    }
     editor?.let { draft ->
         RuleEditor(manager, draft, book, chapter, content, config, message,
             onCancel = ::finishEdit,
             onSave = { rule -> save({ finishEdit() }) { it.merge(listOf(rule)) } },
-            onDelete = { delete = setOf(draft.id) })
+            onDelete = { delete = setOf(draft.id) },
+            onCloseSheet = { editor = null; (onBeforeNavigate ?: onDismiss)() })
     }
     if (original && content != null) {
         FloatingSheet(onDismiss = { original = false }, scrollable = true) { dismiss ->
@@ -250,6 +344,47 @@ internal fun PurificationSheet(
                 else stringResource(R.string.purify_title),
             onDismiss = if (batch) close else dismiss,
             action = {
+                if (!batch && hasChapterContext) {
+                    if (scanningChapter) {
+                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        }
+                    } else {
+                        SettingsPillButton(
+                            label = stringResource(R.string.ai_purify_scan_action),
+                            trailingIcon = XmIcons.Outlined.AutoAwesome,
+                            onClick = {
+                                if (smartScanReason != null) {
+                                    promptScanReason = smartScanReason
+                                    return@SettingsPillButton
+                                }
+                                val client = manager.aiClient ?: return@SettingsPillButton
+                                val curBook = book ?: return@SettingsPillButton
+                                val curChapter = chapter ?: return@SettingsPillButton
+                                val curContent = content ?: return@SettingsPillButton
+                                scanningChapter = true
+                                scanError = false
+                                scope.launch {
+                                    val res = SmartPurifyEngine.scanChapter(
+                                        client = client,
+                                        processor = manager.contentProcessor,
+                                        book = curBook,
+                                        chapter = curChapter,
+                                        content = curContent,
+                                        baseConfig = config,
+                                    )
+                                    scanningChapter = false
+                                    res.onSuccess { list ->
+                                        scanCandidates = list
+                                        scanSelected = list.mapTo(linkedSetOf()) { it.rule.id }
+                                    }.onFailure {
+                                        scanError = true
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
                 if (!batch) IconButton(onClick = { editor = ReplaceRule(scope = book?.name, isRegex = false) }) {
                     Icon(XmIcons.Outlined.Add, stringResource(R.string.purify_create))
                 }
@@ -298,6 +433,13 @@ internal fun PurificationSheet(
             },
         )
         if (message != 0) Text(stringResource(message), style = MaterialTheme.typography.bodySmall)
+        if (scanError) {
+            Text(
+                text = stringResource(R.string.ai_purify_scan_failed),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         if (batch) {
             val all = visible.isNotEmpty() && visible.all { it.id in selection.orEmpty() }
             Row(
@@ -524,5 +666,13 @@ internal fun PurificationSheet(
                 }
             }
         }
+    }
+    promptScanReason?.let { reason ->
+        AiRequiredDialog(
+            reason = reason,
+            featureName = stringResource(R.string.ai_purify_scan_action),
+            onDismiss = { promptScanReason = null },
+            onBeforeNavigate = onBeforeNavigate ?: onDismiss,
+        )
     }
 }

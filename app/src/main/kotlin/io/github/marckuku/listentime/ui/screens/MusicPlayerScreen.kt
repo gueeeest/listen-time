@@ -144,6 +144,8 @@ import io.github.marckuku.listentime.ui.components.PlayerGlassDock
 import io.github.marckuku.listentime.ui.components.PlayerGlassIconButton
 import io.github.marckuku.listentime.ui.components.PlayerGlassPill
 import io.github.marckuku.listentime.ui.components.PlayerMetaHeader
+import io.github.marckuku.listentime.ui.components.DualStagePlayerContainer
+import io.github.marckuku.listentime.ui.components.DualStagePlayerTopBar
 import io.github.marckuku.listentime.ui.components.PlayerStageLayout
 import io.github.marckuku.listentime.ui.components.SettingsPillButton
 import io.github.marckuku.listentime.ui.components.SettingsTone
@@ -223,12 +225,19 @@ internal fun MusicPlayerSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
     fun closeThen(next: () -> Unit = {}) {
+        if (closing) return
+        closing = true
         scope.launch {
-            sheet.hide()
-            if (!sheet.isVisible) {
-                onDismiss()
-                next()
+            try {
+                sheet.hide()
+                if (!sheet.isVisible) {
+                    onDismiss()
+                    next()
+                }
+            } finally {
+                if (sheet.isVisible) closing = false
             }
         }
     }
@@ -288,103 +297,174 @@ internal fun MusicPlayerSheet(
             val index = pages.indexOf(page)
             if (index >= 0) scope.launch { pager.animateScrollToPage(index) }
         }
+        val companionTabs = remember(pages) { pages.filter { it != MusicPage.Playing }.ifEmpty { listOf(MusicPage.Lyrics) } }
+        var dualCompanionTab by rememberSaveable {
+            mutableStateOf(if (initialPage == MusicPage.Comments && MusicPage.Comments in companionTabs) MusicPage.Comments else MusicPage.Lyrics)
+        }
+        LaunchedEffect(companionTabs) {
+            if (dualCompanionTab !in companionTabs) dualCompanionTab = companionTabs.first()
+        }
+        var showDualCompanion by rememberSaveable { mutableStateOf(true) }
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            val isDualStage = maxWidth >= 840.dp && maxHeight >= 480.dp
             if (song.artwork != null) {
                 DetailArtworkBackdrop(song.artwork, Modifier.fillMaxWidth().height((maxHeight * 0.68f).coerceAtMost(540.dp)))
             }
             Column(Modifier.fillMaxSize().padding(WindowInsets.safeDrawing.asPaddingValues())) {
-                PlayerTopBar(
-                    pages = pages,
-                    page = pages[pager.currentPage.coerceIn(pages.indices)],
-                    label = { stringResource(it.label) },
-                    onMinimize = { closeThen() },
-                    onPage = ::openPage,
-                    trailing = if (currentMusicPage == MusicPage.Lyrics) ({
-                        TopGlassIconButton(
-                            icon = XmIcons.Outlined.Search,
-                            contentDescription = stringResource(R.string.music_lyric_search),
-                            onClick = { showSearch = true },
-                        )
-                    }) else null,
-                )
-                SettlingPager(pager, Modifier.weight(1f).fillMaxWidth()) { index ->
-                    when (pages.getOrNull(index)) {
-                        MusicPage.Playing -> PlayerStageLayout(
-                            cover = { UnifiedPlayerCover(song.artwork, playing = state.wantsToPlay) },
-                            meta = {
-                                val songLiked = liked.any { it.isSame(song) }
-                                val qualityLabel = stringResource((state.quality ?: MusicQuality.Standard).label)
-                                PlayerMetaHeader(
-                                    title = song.title,
-                                    subtitle = song.artist,
-                                    onOpenSubtitle = openArtist,
-                                    subtitleAction = R.string.music_view_artist,
-                                    trailing = {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            PlayerGlassPill(
-                                                label = qualityLabel,
-                                                contentDescription = stringResource(R.string.music_quality),
-                                                onClick = { showQuality = true },
-                                            )
-                                            PlayerGlassIconButton(
-                                                icon = if (songLiked) XmIcons.Filled.Favorite else XmIcons.Outlined.FavoriteBorder,
-                                                contentDescription = stringResource(if (songLiked) R.string.music_unlike else R.string.music_like),
-                                                onClick = { deps.library.toggleLike(song) },
-                                                tint = if (songLiked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                    },
-                                    showPreviewSlot = lyric.lyric?.lines?.isNotEmpty() == true,
-                                    previewLine = lyric.lyric?.lineAt(state.positionMs),
-                                    onOpenPreview = { openPage(MusicPage.Lyrics) },
-                                    previewAction = R.string.player_page_lyrics,
-                                )
-                            },
-                            controls = {
-                                MusicControls(
-                                    song = song,
-                                    state = state,
-                                    queue = queue,
-                                    music = music,
-                                    sourceLabel = when {
-                                        state.isCrossSource && !state.resolverName.isNullOrBlank() ->
-                                            stringResource(R.string.music_cross_source_value, state.resolverName!!)
-                                        !state.resolverName.isNullOrBlank() ->
-                                            stringResource(R.string.music_resolver_value, state.resolverName!!)
-                                        else ->
-                                            stringResource(R.string.music_source_value, catalogName)
-                                    },
-                                    onOpenSource = { showSource = true },
-                                    onOpenArtist = openArtist,
-                                    onOpenAlbum = openAlbum,
-                                    onOpenQueue = { showQueue = true },
-                                    onOpenQuality = { showQuality = true },
-                                    onOpenSleep = { showSleep = true },
-                                    sleepActive = sleep.active,
-                                    onOpenComments = if (MusicPage.Comments in pages) {
-                                        { openPage(MusicPage.Comments) }
-                                    } else null,
-                                    onOpenSpeed = { showSpeed = true },
-                                )
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        MusicPage.Lyrics -> PlayerPageFrame {
-                            LyricsPage(
+                if (isDualStage) {
+                    DualStagePlayerTopBar(
+                        onMinimize = { closeThen() },
+                        showCompanion = showDualCompanion,
+                        onToggleCompanion = { showDualCompanion = !showDualCompanion },
+                    )
+                } else {
+                    PlayerTopBar(
+                        pages = pages,
+                        page = pages[pager.currentPage.coerceIn(pages.indices)],
+                        label = { stringResource(it.label) },
+                        onMinimize = { closeThen() },
+                        onPage = ::openPage,
+                        trailing = if (currentMusicPage == MusicPage.Lyrics) ({
+                            TopGlassIconButton(
+                                icon = XmIcons.Outlined.Search,
+                                contentDescription = stringResource(R.string.music_lyric_search),
+                                onClick = { showSearch = true },
+                            )
+                        }) else null,
+                    )
+                }
+                val renderStage: @Composable (Boolean) -> Unit = { allowSplit ->
+                    PlayerStageLayout(
+                        cover = { UnifiedPlayerCover(song.artwork, playing = state.wantsToPlay) },
+                        meta = {
+                            val songLiked = liked.any { it.isSame(song) }
+                            val qualityLabel = stringResource((state.quality ?: MusicQuality.Standard).label)
+                            PlayerMetaHeader(
+                                title = song.title,
+                                subtitle = song.artist,
+                                onOpenSubtitle = openArtist,
+                                subtitleAction = R.string.music_view_artist,
+                                trailing = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        PlayerGlassPill(
+                                            label = qualityLabel,
+                                            contentDescription = stringResource(R.string.music_quality),
+                                            onClick = { showQuality = true },
+                                        )
+                                        PlayerGlassIconButton(
+                                            icon = if (songLiked) XmIcons.Filled.Favorite else XmIcons.Outlined.FavoriteBorder,
+                                            contentDescription = stringResource(if (songLiked) R.string.music_unlike else R.string.music_like),
+                                            onClick = { deps.library.toggleLike(song) },
+                                            tint = if (songLiked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                },
+                                showPreviewSlot = lyric.lyric?.lines?.isNotEmpty() == true && !(isDualStage && showDualCompanion),
+                                previewLine = lyric.lyric?.lineAt(state.positionMs),
+                                onOpenPreview = {
+                                    if (isDualStage) {
+                                        dualCompanionTab = MusicPage.Lyrics
+                                        showDualCompanion = true
+                                    } else {
+                                        openPage(MusicPage.Lyrics)
+                                    }
+                                },
+                                previewAction = R.string.player_page_lyrics,
+                            )
+                        },
+                        controls = {
+                            MusicControls(
                                 song = song,
-                                holder = lyric,
                                 state = state,
                                 queue = queue,
                                 music = music,
-                                onSearch = { showSearch = true },
-                                onOpenQueue = { showQueue = true },
+                                sourceLabel = when {
+                                    state.isCrossSource && !state.resolverName.isNullOrBlank() ->
+                                        stringResource(R.string.music_cross_source_value, state.resolverName!!)
+                                    !state.resolverName.isNullOrBlank() ->
+                                        stringResource(R.string.music_resolver_value, state.resolverName!!)
+                                    else ->
+                                        stringResource(R.string.music_source_value, catalogName)
+                                },
+                                onOpenSource = { if (!showQueue && !showQuality && !showSleep && !showSpeed && !showSource && !showSearch) showSource = true },
+                                onOpenArtist = openArtist,
+                                onOpenAlbum = openAlbum,
+                                onOpenQueue = { if (!showQueue && !showQuality && !showSleep && !showSpeed && !showSource && !showSearch) showQueue = true },
+                                onOpenQuality = { if (!showQueue && !showQuality && !showSleep && !showSpeed && !showSource && !showSearch) showQuality = true },
+                                onOpenSleep = { if (!showQueue && !showQuality && !showSleep && !showSpeed && !showSource && !showSearch) showSleep = true },
+                                sleepActive = sleep.active,
+                                onOpenComments = if (MusicPage.Comments in pages) {
+                                    {
+                                        if (isDualStage) {
+                                            dualCompanionTab = MusicPage.Comments
+                                            showDualCompanion = true
+                                        } else {
+                                            openPage(MusicPage.Comments)
+                                        }
+                                    }
+                                } else null,
+                                onOpenSpeed = { showSpeed = true },
                             )
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        allowHorizontalSplit = allowSplit,
+                    )
+                }
+                if (isDualStage) {
+                    DualStagePlayerContainer(
+                        tabs = companionTabs,
+                        selectedTab = dualCompanionTab,
+                        onSelectTab = { dualCompanionTab = it },
+                        tabLabel = { stringResource(it.label) },
+                        showCompanion = showDualCompanion,
+                        stage = renderStage,
+                        companion = { tab ->
+                            when (tab) {
+                                MusicPage.Lyrics -> LyricsPage(
+                                    song = song,
+                                    holder = lyric,
+                                    state = state,
+                                    queue = queue,
+                                    music = music,
+                                    onSearch = { showSearch = true },
+                                    onOpenQueue = { showQueue = true },
+                                )
+                                MusicPage.Comments -> MusicComments(song, deps.lyrics, Modifier.fillMaxSize())
+                                MusicPage.Playing -> Unit
+                            }
+                        },
+                        companionTrailing = if (dualCompanionTab == MusicPage.Lyrics) {
+                            {
+                                TopGlassIconButton(
+                                    icon = XmIcons.Outlined.Search,
+                                    contentDescription = stringResource(R.string.music_lyric_search),
+                                    onClick = { showSearch = true },
+                                )
+                            }
+                        } else null,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                } else {
+                    SettlingPager(pager, Modifier.weight(1f).fillMaxWidth()) { index ->
+                        when (pages.getOrNull(index)) {
+                            MusicPage.Playing -> renderStage(true)
+                            MusicPage.Lyrics -> PlayerPageFrame {
+                                LyricsPage(
+                                    song = song,
+                                    holder = lyric,
+                                    state = state,
+                                    queue = queue,
+                                    music = music,
+                                    onSearch = { showSearch = true },
+                                    onOpenQueue = { showQueue = true },
+                                )
+                            }
+                            MusicPage.Comments -> PlayerPageFrame { MusicComments(song, deps.lyrics, Modifier.fillMaxSize()) }
+                            null -> Unit
                         }
-                        MusicPage.Comments -> PlayerPageFrame { MusicComments(song, deps.lyrics, Modifier.fillMaxSize()) }
-                        null -> Unit
                     }
                 }
             }

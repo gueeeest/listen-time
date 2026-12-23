@@ -22,12 +22,38 @@ object GlossaryCorrector {
 
     fun applyToCues(cues: List<TranscriptCue>, entries: List<GlossaryEntry>): List<TranscriptCue> {
         if (cues.isEmpty() || entries.isEmpty()) return cues
+        val nicknameToCanonical = buildNicknameMap(entries)
         val nameCorrected = cues.map { cue ->
             var text = applyExplicitAliases(cue.text, entries)
             text = applyPhoneticTerms(text, entries)
-            if (text == cue.text) cue else cue.copy(text = text)
+            val resolvedSpeaker = cue.speaker?.let { nicknameToCanonical[it.trim()] ?: it }
+            val resolvedSpeakers = if (cue.speakers.isEmpty()) {
+                cue.speakers
+            } else {
+                cue.speakers.map { nicknameToCanonical[it.trim()] ?: it }.distinct()
+            }
+            if (text == cue.text && resolvedSpeaker == cue.speaker && resolvedSpeakers == cue.speakers) {
+                cue
+            } else {
+                cue.copy(text = text, speaker = resolvedSpeaker, speakers = resolvedSpeakers)
+            }
         }
         return PronounCorrector.applyToCues(nameCorrected, entries)
+    }
+
+    private fun buildNicknameMap(entries: List<GlossaryEntry>): Map<String, String> {
+        val map = HashMap<String, String>()
+        for (entry in entries) {
+            val canonical = entry.term.trim()
+            if (canonical.isEmpty()) continue
+            for (nick in entry.nicknames) {
+                val clean = nick.trim()
+                if (clean.isNotEmpty() && clean != canonical && clean !in map) {
+                    map[clean] = canonical
+                }
+            }
+        }
+        return map
     }
 
     private fun applyExplicitAliases(text: String, entries: List<GlossaryEntry>): String {
@@ -51,10 +77,21 @@ object GlossaryCorrector {
     )
 
     private fun applyPhoneticTerms(text: String, entries: List<GlossaryEntry>): String {
-        val compiled = entries
+        val expanded = buildList {
+            for (entry in entries) {
+                add(entry)
+                for (nick in entry.nicknames) {
+                    val clean = nick.trim()
+                    if (clean.length >= 2 && clean != entry.term) {
+                        add(GlossaryEntry(term = clean, strict = false, protagonist = entry.protagonist))
+                    }
+                }
+            }
+        }
+        val compiled = expanded
             .filter { it.term.length >= 2 && it.term.all(::isHan) }
             .distinctBy { it.term }
-            .sortedByDescending { it.term.length }
+            .sortedWith(compareByDescending<GlossaryEntry> { it.term.length }.thenByDescending { it.protagonist })
             .map { entry ->
                 val syllables = entry.term.map(::pinyinOptions)
                 CompiledTerm(
@@ -228,6 +265,11 @@ object GlossaryCorrector {
         '\u8096' to setOf("xiao"),
         '\u6C88' to setOf("shen"),
         '\u8D3E' to setOf("jia"),
+        '\u7740' to setOf("zhe", "zhao", "zhuo"),
+        '\u831C' to setOf("qian", "xi"),
+        '\u665F' to setOf("sheng", "cheng"),
+        '\u7B60' to setOf("yun", "jun"),
+        '\u6F84' to setOf("cheng", "deng"),
         '\u79E6' to setOf("qin"),
         '\u53F6' to setOf("ye"),
         '\u5415' to setOf("lv", "lu"),

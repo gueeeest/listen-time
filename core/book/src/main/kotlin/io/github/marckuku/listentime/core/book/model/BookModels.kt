@@ -526,6 +526,13 @@ object DefaultReaderPresets {
 }
 
 @Serializable
+enum class ReaderTwoPageMode {
+    Auto,
+    Single,
+    Always,
+}
+
+@Serializable
 data class ReaderSettings(
     val fontSizeSp: Float = 19f,
     val titleSizeOffsetSp: Float = 4f,
@@ -562,6 +569,7 @@ data class ReaderSettings(
     val ttsPitch: Float = 1.0f,
     val ttsAutoNextChapter: Boolean = true,
     val ttsFollowPage: Boolean = true,
+    val twoPageMode: ReaderTwoPageMode = ReaderTwoPageMode.Auto,
 ) {
     fun resolvedPresets(): List<ReaderThemePreset> =
         themePresets.ifEmpty { DefaultReaderPresets.builtIn() }

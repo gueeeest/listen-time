@@ -19,12 +19,32 @@ internal class HotwordsFormatter(
         if (entries.isEmpty() || vocab.isEmpty()) return ""
 
         val deduped = LinkedHashMap<String, GlossaryEntry>()
-        for (entry in entries) {
-            val term = entry.term.trim()
-            if (term.length !in MinTermLength..MaxTermLength) continue
+        fun register(candidate: GlossaryEntry) {
+            val term = candidate.term.trim()
+            if (term.length !in MinTermLength..MaxTermLength) return
             val existing = deduped[term]
-            if (existing == null || (entry.strict && !existing.strict)) {
-                deduped[term] = entry.copy(term = term)
+            if (existing == null) {
+                deduped[term] = candidate.copy(term = term)
+            } else if ((candidate.strict && !existing.strict) || (candidate.protagonist && !existing.protagonist)) {
+                deduped[term] = existing.copy(
+                    strict = existing.strict || candidate.strict,
+                    protagonist = existing.protagonist || candidate.protagonist,
+                )
+            }
+        }
+        for (entry in entries) {
+            register(entry)
+            for (nick in entry.nicknames) {
+                val clean = nick.trim()
+                if (clean.length in MinTermLength..MaxTermLength && clean != entry.term.trim()) {
+                    register(
+                        GlossaryEntry(
+                            term = clean,
+                            strict = false,
+                            protagonist = entry.protagonist,
+                        ),
+                    )
+                }
             }
         }
         if (deduped.isEmpty()) return ""
@@ -39,7 +59,11 @@ internal class HotwordsFormatter(
             val tokens = tokenize(entry.term) ?: continue
             if (tokens.isEmpty() || !tokens.first().startsWith(WordStart)) continue
             if (tokens.any { !isSafeToken(it) }) continue
-            val boost = if (entry.term.length >= 3 || entry.strict) StrongBoost else GentleBoost
+            val boost = when {
+                entry.protagonist -> ProtagonistBoost
+                entry.term.length >= 3 || entry.strict -> StrongBoost
+                else -> GentleBoost
+            }
             lines += "${tokens.joinToString(" ")} $boost"
         }
         return lines.joinToString("/")
@@ -108,6 +132,7 @@ internal class HotwordsFormatter(
     }
 
     private fun priorityOf(entry: GlossaryEntry): Int = when {
+        entry.protagonist -> 3
         entry.term.length >= 3 -> 2
         entry.strict -> 1
         else -> 0
@@ -130,6 +155,7 @@ internal class HotwordsFormatter(
         private const val MaxHotwords = 100
         private const val GentleBoost = ":1.5"
         private const val StrongBoost = ":2.0"
+        private const val ProtagonistBoost = ":2.8"
 
         fun fromTokensFile(file: File): HotwordsFormatter {
             val vocab = HashSet<String>(6000)

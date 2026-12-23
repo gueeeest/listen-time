@@ -137,6 +137,10 @@ class BookSourceStore(private val rootDir: File) {
 
     fun exportJson(): String =
         BookJson.encodeToString(ListSerializer(BookSource.serializer()), mutable.value)
+
+    fun replaceAll(list: List<BookSource>) = synchronized(lock) {
+        writeLocked(list)
+    }
 }
 
 /**
@@ -332,6 +336,35 @@ class BookshelfStore(private val rootDir: File) {
     fun clearOrigins(bookName: String, author: String) {
         runCatching { originsFile(bookName, author).delete() }
     }
+
+    /** Replaces shelf books from a backup. When [preserveLocalBooks] is true, existing local books on this device are kept intact. */
+    fun replaceAll(incoming: List<Book>, preserveLocalBooks: Boolean) = synchronized(lock) {
+        val previous = mutable.value
+        val next = if (preserveLocalBooks) {
+            val keptLocal = previous.filter { it.isLocal }
+            val incomingOnline = incoming.filterNot { it.isLocal }
+            (keptLocal + incomingOnline).distinctBy { it.bookUrl }
+        } else {
+            incoming.distinctBy { it.bookUrl }
+        }
+        val nextUrls = next.map { it.bookUrl }.toSet()
+        val removed = previous.filterNot { it.bookUrl in nextUrls }
+        val sorted = next.sortedByDescending(::shelfOrderKey)
+        mutable.value = sorted
+        // Flush synchronously on diskWriter so subsequent reads see the restored shelf immediately.
+        runCatching {
+            diskWriter.submit {
+                runCatching {
+                    atomicWrite(shelfFile, BookJson.encodeToString(ListSerializer(Book.serializer()), sorted))
+                }
+            }.get()
+        }
+        removed.forEach { old ->
+            tocMemory.remove(old.bookUrl)
+            runCatching { tocFile(old.bookUrl).delete() }
+            discardUnusedCover(old)
+        }
+    }
 }
 
 /**
@@ -453,6 +486,7 @@ class ChapterCache(private val rootDir: File) {
 class ReaderSettingsStore(private val rootDir: File) {
     private val file = File(rootDir, "reader_settings.json")
     private val backgroundsDir = File(rootDir, "backgrounds")
+    val backgroundsDirectory: File get() = backgroundsDir
     private val mutable = MutableStateFlow(read())
     val settings: StateFlow<ReaderSettings> = mutable.asStateFlow()
 
@@ -465,6 +499,11 @@ class ReaderSettingsStore(private val rootDir: File) {
 
     fun update(transform: (ReaderSettings) -> ReaderSettings) {
         val next = transform(mutable.value)
+        mutable.value = next
+        runCatching { atomicWrite(file, BookJson.encodeToString(ReaderSettings.serializer(), next)) }
+    }
+
+    fun replace(next: ReaderSettings) {
         mutable.value = next
         runCatching { atomicWrite(file, BookJson.encodeToString(ReaderSettings.serializer(), next)) }
     }

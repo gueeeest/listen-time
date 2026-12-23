@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.marckuku.listentime.core.designsystem.LocalWindowSpec
 import io.github.marckuku.listentime.core.designsystem.XmLayout
 import io.github.marckuku.listentime.core.model.Album
 import io.github.marckuku.listentime.core.model.AlbumStats
@@ -33,20 +34,21 @@ fun AlbumGrid(
     onOpenAlbum: (String) -> Unit = {},
 ) {
     val grid = rememberLazyGridState()
+    val windowSpec = LocalWindowSpec.current
     LoadMoreEffect({ grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index }, { grid.layoutInfo.totalItemsCount }, grid, page, loading,
         onLoadMore = onLoadMore)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyVerticalGrid(
-            GridCells.Adaptive(104.dp),
-            Modifier.widthIn(max = 960.dp).fillMaxSize().softScrollEdges(grid),
+            GridCells.Adaptive(if (windowSpec.isDualPane) 132.dp else 104.dp),
+            Modifier.widthIn(max = windowSpec.browseMaxWidth).fillMaxSize().softScrollEdges(grid),
             grid,
             contentPadding = PaddingValues(
-                start = XmLayout.PagePadding,
-                end = XmLayout.PagePadding,
+                start = windowSpec.pagePadding,
+                end = windowSpec.pagePadding,
                 top = 8.dp,
                 bottom = rememberBottomBarClearance(),
             ),
-            horizontalArrangement = Arrangement.spacedBy(XmLayout.ItemGap),
+            horizontalArrangement = Arrangement.spacedBy(if (windowSpec.isDualPane) 16.dp else XmLayout.ItemGap),
             verticalArrangement = Arrangement.spacedBy(XmLayout.SectionGap - 6.dp),
         ) {
             items(albums, key = { it.id }) { AlbumCard(it, stats[it.id], Modifier.fillMaxWidth()) { onOpenAlbum(it.id) } }

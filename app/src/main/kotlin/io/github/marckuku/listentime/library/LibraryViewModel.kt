@@ -114,9 +114,22 @@ class LibraryViewModel(
         }
     }
 
+    private var resumeSongJob: kotlinx.coroutines.Job? = null
+    private var pendingResumeSongKey: String? = null
+
     /** Reads back the list a song row was played from, then hands it to [play]. 听书 rows have none. */
     fun resumeSong(record: ListenRecord, play: (SongResume) -> Unit) {
-        viewModelScope.launch { listens.resume(record)?.let(play) }
+        val key = "${record.albumId}:${record.trackId}"
+        if (resumeSongJob?.isActive == true && pendingResumeSongKey == key) return
+        resumeSongJob?.cancel()
+        pendingResumeSongKey = key
+        resumeSongJob = viewModelScope.launch {
+            try {
+                listens.resume(record)?.let(play)
+            } finally {
+                if (pendingResumeSongKey == key) pendingResumeSongKey = null
+            }
+        }
     }
 
     fun removeHistory(record: ListenRecord) {

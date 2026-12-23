@@ -93,6 +93,50 @@ class AlbumGlossaryStore(private val file: File) {
         return changed
     }
 
+    /** Merges AI-extracted glossary entries (names, aliases, nicknames, pronouns) without overwriting user-picked pronouns. */
+    fun mergeExtractedEntries(albumId: String, albumTitle: String, incoming: List<GlossaryEntry>): Int {
+        if (incoming.isEmpty()) return 0
+        var changed = 0
+        updateAlbum(albumId, albumTitle) { existing ->
+            val byTerm = existing.associateBy { it.term }.toMutableMap()
+            for (item in incoming) {
+                val term = item.term.trim()
+                if (term.isEmpty()) continue
+                val cleanAliases = item.aliases.map { it.trim() }.filter { it.isNotEmpty() && it != term }.distinct()
+                val cleanNicknames = item.nicknames.map { it.trim() }.filter { it.isNotEmpty() && it != term }.distinct()
+                val previous = byTerm[term]
+                if (previous == null) {
+                    byTerm[term] = GlossaryEntry(
+                        term = term,
+                        aliases = cleanAliases,
+                        nicknames = cleanNicknames,
+                        pronoun = item.pronoun,
+                        protagonist = item.protagonist,
+                    )
+                    changed += 1
+                } else {
+                    val mergedAliases = (previous.aliases + cleanAliases).distinct()
+                    val mergedNicknames = (previous.nicknames + cleanNicknames).distinct()
+                    val nextPronoun = if (previous.pronoun != GlossaryPronoun.None) previous.pronoun else item.pronoun
+                    val nextProtagonist = previous.protagonist || item.protagonist
+                    if (mergedAliases != previous.aliases || mergedNicknames != previous.nicknames ||
+                        nextPronoun != previous.pronoun || nextProtagonist != previous.protagonist
+                    ) {
+                        byTerm[term] = previous.copy(
+                            aliases = mergedAliases,
+                            nicknames = mergedNicknames,
+                            pronoun = nextPronoun,
+                            protagonist = nextProtagonist,
+                        )
+                        changed += 1
+                    }
+                }
+            }
+            byTerm.values.toList()
+        }
+        return changed
+    }
+
     fun setStrict(albumId: String, albumTitle: String, term: String, strict: Boolean) {
         updateAlbum(albumId, albumTitle) { existing ->
             existing.map { if (it.term == term) it.copy(strict = strict) else it }
@@ -111,9 +155,27 @@ class AlbumGlossaryStore(private val file: File) {
         term: String,
         strict: Boolean,
         pronoun: GlossaryPronoun,
+        protagonist: Boolean = false,
+        nicknames: List<String>? = null,
     ) {
         updateAlbum(albumId, albumTitle) { existing ->
-            existing.map { if (it.term == term) it.copy(strict = strict, pronoun = pronoun) else it }
+            existing.map {
+                if (it.term == term) {
+                    val nextNicknames = nicknames
+                        ?.map { n -> n.trim() }
+                        ?.filter { n -> n.length in 1..20 && n != term }
+                        ?.distinct()
+                        ?: it.nicknames
+                    it.copy(
+                        strict = strict,
+                        pronoun = pronoun,
+                        protagonist = protagonist,
+                        nicknames = nextNicknames,
+                    )
+                } else {
+                    it
+                }
+            }
         }
     }
 
@@ -209,6 +271,12 @@ class AlbumGlossaryStore(private val file: File) {
     companion object {
         private val SplitRegex = Regex("""[\r\n,;\t\s\u3001\uFF0C\uFF1B]+""")
         private val MappingRegex = Regex("""^(.+?)(?:->|=>|=|\uFF1D)(.+)$""")
+
+        fun parseNicknameInput(raw: String, excludeTerm: String = ""): List<String> =
+            raw.split(SplitRegex)
+                .map { it.trim() }
+                .filter { it.length in 1..20 && it != excludeTerm }
+                .distinct()
 
         internal fun parseGlossaryInput(raw: String): List<GlossaryEntry> {
             val byTerm = LinkedHashMap<String, MutableList<String>>()

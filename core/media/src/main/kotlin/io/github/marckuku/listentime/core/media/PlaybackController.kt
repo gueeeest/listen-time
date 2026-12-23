@@ -278,6 +278,8 @@ class PlaybackController(
         completeCommand(request) { settleCurrent(keepUnsettled = true) }
     }
 
+    private var pendingQueueTarget: Pair<String, String>? = null
+
     fun playAlbum(detail: AlbumDetail, track: Track) {
         if (accountChanges > 0) return
         val current = mutableState.value
@@ -286,30 +288,52 @@ class PlaybackController(
         // With a failed queue, tapping the loaded episode rebuilds the queue and keeps it playing.
         if (loaded && queue.value.errorCode == null) {
             queueCoordinator.cancelWork()
+            pendingQueueTarget = null
             resumeAt()
             return
         }
+        val target = detail.album.id to track.id
+        if (queue.value.isLoading && pendingQueueTarget == target) return
+        pendingQueueTarget = target
         // Resolve the official page before replacing the queue or stopping current audio.
         queueCoordinator.readQueue(onApplied = ::applyQueueChoice) { credentials ->
-            queueCoordinator.readChoice(detail, track.id, track, credentials, keepLoaded = loaded)
+            try {
+                queueCoordinator.readChoice(detail, track.id, track, credentials, keepLoaded = loaded)
+            } finally {
+                if (pendingQueueTarget == target) pendingQueueTarget = null
+            }
         }
     }
 
     /**
-     * Plays a bookmark's episode from its saved position. The album is read from the server unless that episode is
-     * already loaded, in which case it seeks in place.
+     * Plays an episode from its saved position. When [seekIfLoaded] is true (e.g. bookmark jump), tapping the already
+     * loaded episode seeks to [positionMs]; when false (e.g. history resume), tapping the already loaded episode
+     * keeps its live position and simply resumes if paused without rewinding.
      */
-    fun playSaved(albumId: String, trackId: String, positionMs: Long) {
+    fun playSaved(albumId: String, trackId: String, positionMs: Long, seekIfLoaded: Boolean = true) {
         if (accountChanges > 0) return
         val selection = mutableState.value.selection
         val loaded = selection != null && selection.track.id == trackId && selection.album.id == albumId
         if (loaded && queue.value.errorCode == null) {
-            seekOrReopen(positionMs)
+            if (seekIfLoaded) {
+                seekOrReopen(positionMs)
+            } else {
+                queueCoordinator.cancelWork()
+                pendingQueueTarget = null
+                resumeAt()
+            }
             return
         }
+        val target = albumId to trackId
+        if (queue.value.isLoading && pendingQueueTarget == target) return
+        pendingQueueTarget = target
         cancelCloudRestore()
         queueCoordinator.readQueue(onApplied = ::applyQueueChoice) { credentials ->
-            queueCoordinator.readChoice(catalogue.detail(albumId), trackId, null, credentials, positionMs = positionMs)
+            try {
+                queueCoordinator.readChoice(catalogue.detail(albumId), trackId, null, credentials, positionMs = positionMs)
+            } finally {
+                if (pendingQueueTarget == target) pendingQueueTarget = null
+            }
         }
     }
 
@@ -323,12 +347,20 @@ class PlaybackController(
         val loaded = selection != null && selection.track.id == trackId && selection.album.id == albumId
         if (loaded && queue.value.errorCode == null) {
             queueCoordinator.cancelWork()
+            pendingQueueTarget = null
             resumeAt()
             return
         }
+        val target = albumId to trackId
+        if (queue.value.isLoading && pendingQueueTarget == target) return
+        pendingQueueTarget = target
         cancelCloudRestore()
         queueCoordinator.readQueue(onApplied = ::applyQueueChoice) { credentials ->
-            queueCoordinator.readChoice(catalogue.detail(albumId), trackId, null, credentials, keepLoaded = loaded)
+            try {
+                queueCoordinator.readChoice(catalogue.detail(albumId), trackId, null, credentials, keepLoaded = loaded)
+            } finally {
+                if (pendingQueueTarget == target) pendingQueueTarget = null
+            }
         }
     }
 

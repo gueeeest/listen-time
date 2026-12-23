@@ -48,6 +48,7 @@ internal fun BottomNavigation(
             Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = DockMargin)
                 .padding(top = if (hasItem) 0.dp else DockGap, bottom = DockGap)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .heightIn(min = DockHeight)
                 .height(IntrinsicSize.Min)

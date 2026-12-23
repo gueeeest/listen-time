@@ -377,11 +377,12 @@ internal fun PlayerStageLayout(
     controls: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     portraitCover: Boolean = false,
+    allowHorizontalSplit: Boolean = true,
 ) {
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val viewport = maxHeight
         val scroll = rememberScrollState()
-        if (maxWidth >= 560.dp && maxWidth > viewport * 1.25f) {
+        if (allowHorizontalSplit && maxWidth >= 560.dp && maxWidth > viewport * 1.25f) {
             Row(
                 Modifier
                     .widthIn(max = 900.dp)
@@ -454,6 +455,155 @@ internal fun PlayerStageLayout(
                     metaPlaceable.place(0, metaY)
                     controlsPlaceable.place(0, controlsY)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Tablet top bar for dual-stage fullscreen players: minimize on the left, companion panel focus toggle on the right.
+ */
+@Composable
+internal fun DualStagePlayerTopBar(
+    onMinimize: () -> Unit,
+    showCompanion: Boolean,
+    onToggleCompanion: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        TopGlassIconButton(
+            icon = XmIcons.Filled.KeyboardArrowDown,
+            contentDescription = stringResource(R.string.player_minimize),
+            onClick = onMinimize,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            trailing?.invoke()
+            TopGlassIconButton(
+                icon = if (showCompanion) XmIcons.Outlined.Fullscreen else XmIcons.Outlined.ViewCarousel,
+                contentDescription = stringResource(
+                    if (showCompanion) R.string.player_toggle_companion_hide else R.string.player_toggle_companion_show,
+                ),
+                onClick = onToggleCompanion,
+            )
+        }
+    }
+}
+
+/**
+ * Large-screen dual-stage player container: primary cover + transport controls on the left,
+ * persistent live companion pane (lyrics / transcript / comments / text) on the right.
+ */
+@Composable
+internal fun <T> DualStagePlayerContainer(
+    tabs: List<T>,
+    selectedTab: T,
+    onSelectTab: (T) -> Unit,
+    tabLabel: @Composable (T) -> String,
+    showCompanion: Boolean,
+    stage: @Composable (allowHorizontalSplit: Boolean) -> Unit,
+    companion: @Composable (T) -> Unit,
+    companionTrailing: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = rememberSettingsSplicedPalette()
+    val scheme = MaterialTheme.colorScheme
+    if (!showCompanion) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            stage(true)
+        }
+        return
+    }
+    val panelBg = if (palette.isDark) {
+        Color(0xFF1A1D24).copy(alpha = 0.78f)
+    } else {
+        Color.White.copy(alpha = 0.78f)
+    }
+    val borderColor = if (palette.isDark) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        scheme.outlineVariant.copy(alpha = 0.36f)
+    }
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(start = 20.dp, end = 24.dp, top = 4.dp, bottom = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(0.45f)
+                .fillMaxHeight(),
+            contentAlignment = Alignment.Center,
+        ) {
+            stage(false)
+        }
+        Column(
+            modifier = Modifier
+                .weight(0.55f)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(24.dp))
+                .background(panelBg)
+                .border(0.5.dp, borderColor, RoundedCornerShape(24.dp))
+                .padding(top = 12.dp, bottom = 8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (palette.isDark) Color.White.copy(alpha = 0.06f) else Color(0xFFF1F3F6))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    tabs.forEach { tab ->
+                        val active = tab == selectedTab
+                        val bg = animateUiColor(
+                            if (active) scheme.primary else Color.Transparent,
+                            "dualTabBg",
+                        )
+                        val fg = animateUiColor(
+                            if (active) scheme.onPrimary else scheme.onSurfaceVariant,
+                            "dualTabFg",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bg)
+                                .quietClickable(role = Role.Tab) { onSelectTab(tab) }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tabLabel(tab),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = fg,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                companionTrailing?.invoke()
+            }
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                companion(selectedTab)
             }
         }
     }

@@ -52,6 +52,17 @@ import io.github.marckuku.listentime.ui.components.rememberAnimationsEnabled
 import io.github.marckuku.listentime.ui.components.rememberSettingsSplicedPalette
 import io.github.marckuku.listentime.ui.icons.XmIcons
 
+enum class MeSettingSection {
+    Listen,
+    Music,
+    Book,
+    Appearance,
+    Downloads,
+    Ai,
+    Backup,
+    About,
+}
+
 /**
  * What 我的 holds: one group per area — Content (听书/音乐/读书), General, and Data & more — rendered as clean M3
  * Expressive spliced cards on a neutral canvas. Accounts live exclusively inside 听书设置 -> 喜马拉雅账号.
@@ -64,18 +75,21 @@ internal fun SettingsGroups(
     bookSummary: String?,
     appearanceSummary: String?,
     downloadsSummary: String?,
+    aiSummary: String? = null,
     versionEndLabel: String?,
     language: AppLanguage,
     preference: ContentModules,
     onPreference: (ContentModules) -> Unit,
     onLanguage: () -> Unit,
     onDownloads: () -> Unit,
+    onAiSettings: () -> Unit = {},
     onListen: () -> Unit,
     onMusic: () -> Unit,
     onBook: () -> Unit,
     onAppearance: () -> Unit,
     onBackup: () -> Unit,
     onAbout: () -> Unit,
+    selectedSection: MeSettingSection? = null,
 ) {
     var showModules by rememberSaveable { mutableStateOf(false) }
     if (showModules) {
@@ -117,7 +131,8 @@ internal fun SettingsGroups(
                     icon = XmIcons.Outlined.Headphones,
                     tone = SettingsTone.Listen,
                     supporting = listenSummary,
-                    showChevron = true,
+                    selected = selectedSection == MeSettingSection.Listen,
+                    showChevron = selectedSection == null,
                     onClick = onListen,
                 )
             }
@@ -128,7 +143,8 @@ internal fun SettingsGroups(
                     icon = XmIcons.Outlined.MusicNote,
                     tone = SettingsTone.Music,
                     supporting = musicSummary,
-                    showChevron = true,
+                    selected = selectedSection == MeSettingSection.Music,
+                    showChevron = selectedSection == null,
                     onClick = onMusic,
                 )
             }
@@ -139,7 +155,8 @@ internal fun SettingsGroups(
                     icon = XmIcons.Outlined.MenuBook,
                     tone = SettingsTone.Book,
                     supporting = bookSummary,
-                    showChevron = true,
+                    selected = selectedSection == MeSettingSection.Book,
+                    showChevron = selectedSection == null,
                     onClick = onBook,
                 )
             }
@@ -173,7 +190,8 @@ internal fun SettingsGroups(
                     icon = XmIcons.Outlined.Palette,
                     tone = SettingsTone.Amber,
                     supporting = appearanceSummary,
-                    showChevron = true,
+                    selected = selectedSection == MeSettingSection.Appearance,
+                    showChevron = selectedSection == null,
                     onClick = onAppearance,
                 )
             }
@@ -195,8 +213,21 @@ internal fun SettingsGroups(
                     icon = XmIcons.Outlined.Download,
                     tone = SettingsTone.Listen,
                     supporting = downloadsSummary,
-                    showChevron = true,
+                    selected = selectedSection == MeSettingSection.Downloads,
+                    showChevron = selectedSection == null,
                     onClick = onDownloads,
+                )
+            }
+            item { shape ->
+                SplicedSettingsRow(
+                    shape = shape,
+                    title = stringResource(R.string.settings_ai_service),
+                    icon = XmIcons.Outlined.AutoAwesome,
+                    tone = SettingsTone.Book,
+                    supporting = aiSummary,
+                    selected = selectedSection == MeSettingSection.Ai,
+                    showChevron = selectedSection == null,
+                    onClick = onAiSettings,
                 )
             }
         }
@@ -207,7 +238,8 @@ internal fun SettingsGroups(
                     title = stringResource(R.string.settings_backup),
                     icon = XmIcons.Outlined.CloudUpload,
                     tone = SettingsTone.Neutral,
-                    showChevron = true,
+                    selected = selectedSection == MeSettingSection.Backup,
+                    showChevron = selectedSection == null,
                     onClick = onBackup,
                 )
             }
@@ -218,7 +250,8 @@ internal fun SettingsGroups(
                     icon = XmIcons.Outlined.Info,
                     tone = SettingsTone.Neutral,
                     endValue = versionEndLabel,
-                    showChevron = true,
+                    selected = selectedSection == MeSettingSection.About,
+                    showChevron = selectedSection == null,
                     onClick = onAbout,
                 )
             }

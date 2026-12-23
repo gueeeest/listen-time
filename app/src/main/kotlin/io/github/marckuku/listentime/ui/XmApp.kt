@@ -8,8 +8,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
-import androidx.compose.material3.adaptive.navigationsuite.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,8 +18,11 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -80,7 +81,9 @@ import io.github.marckuku.listentime.core.model.PluginMedia
 import io.github.marckuku.listentime.music.PluginsViewModel
 import io.github.marckuku.listentime.ui.components.ImportSheetSheet
 import io.github.marckuku.listentime.ui.components.LocalDockHeight
+import io.github.marckuku.listentime.ui.components.LocalHideBackNavigation
 import io.github.marckuku.listentime.settings.AppLanguage
+import io.github.marckuku.listentime.settings.ContentPreference
 import io.github.marckuku.listentime.settings.ThemeColors
 import io.github.marckuku.listentime.settings.ThemeMode
 import io.github.marckuku.listentime.settings.setAppLanguage
@@ -246,7 +249,7 @@ internal fun XmAppContent(
                 AppRoute.Search, is AppRoute.AllAlbums, is AppRoute.CategoryAlbums, is AppRoute.HotRanking,
                 is AppRoute.AlbumPage, is AppRoute.AnchorPage, AppRoute.Player, AppRoute.Plugins, is AppRoute.MusicDetail, is AppRoute.MusicLookup, AppRoute.MusicSearch,
                 AppRoute.Recent, is AppRoute.LibraryPage, is AppRoute.LocalSheet, AppRoute.LibrarySearch,
-                AppRoute.Downloads, AppRoute.Appearance, AppRoute.ListenSettings, AppRoute.SpeechGlossaries, AppRoute.MusicSettings, AppRoute.BookSettings, AppRoute.About,
+                AppRoute.Downloads, AppRoute.AiSettings, AppRoute.VoicePool, AppRoute.Appearance, AppRoute.ListenSettings, AppRoute.SpeechGlossaries, AppRoute.MusicSettings, AppRoute.BookSettings, AppRoute.About,
                 AppRoute.BookSources, AppRoute.BookSearch, is AppRoute.BookDetail, is AppRoute.BookReader,
                 is AppRoute.Licenses -> Unit
                 else -> accounts?.clearError()
@@ -258,6 +261,9 @@ internal fun XmAppContent(
     val isHome = pages.lastOrNull() == AppRoute.Home
     val activeBookReader = stack.lastOrNull { it is AppRoute.BookReader } as? AppRoute.BookReader
     val isPlayer = stack.lastOrNull() == AppRoute.Player
+    val readerCoveredByRoute = activeBookReader != null &&
+        stack.lastOrNull() != activeBookReader &&
+        stack.lastOrNull() != AppRoute.Player
     val bookOriginsCache = remember { HashMap<String, List<SearchBook>>() }
     val bookCoverRegistry = remember { HashMap<String, Rect>() }
     var bookReaderClosing by remember { mutableStateOf(false) }
@@ -265,10 +271,6 @@ internal fun XmAppContent(
     var bookOpenFromShelf by remember { mutableStateOf(false) }
     val stateHolder = rememberSaveableStateHolder()
     val security = rememberSensitiveWindow()
-    val suite = rememberNavigationSuiteScaffoldState()
-    val navigationType = NavigationSuiteScaffoldDefaults.navigationSuiteType(currentWindowAdaptiveInfoV2())
-    val bottomBar = navigationType == NavigationSuiteType.ShortNavigationBarCompact ||
-        navigationType == NavigationSuiteType.ShortNavigationBarMedium
     val accountState = accounts?.accounts?.collectAsStateWithLifecycle()?.value ?: AccountsState.Ready(emptyList())
     val hotWords = search?.state?.collectAsStateWithLifecycle()?.value?.hotWords.orEmpty()
     // What the mini player shows, which is also what the player opens on and what the system session is keyed on. Lists
@@ -292,7 +294,6 @@ internal fun XmAppContent(
     // Back on the first tab of the preference goes there, not to 听书.
     val firstTab = tabOrder.first()
     BackHandler(enabled = !isPlayer && activeBookReader == null && isHome && selected != firstTab) { onSelect(firstTab) }
-    LaunchedEffect(isHome) { if (isHome) suite.show() else suite.hide() }
     LaunchedEffect(accounts?.importCompleted) {
         if (accounts?.importCompleted == true) {
             navigator.authenticated()
@@ -300,20 +301,20 @@ internal fun XmAppContent(
         }
     }
     fun openPhone() {
+        if (!navigator.push(AppRoute.PhoneLogin)) return
         accounts?.clearError()
-        navigator.push(AppRoute.PhoneLogin)
     }
     fun openSearch() {
+        if (!navigator.push(AppRoute.Search)) return
         search?.clear()
-        navigator.push(AppRoute.Search)
     }
     fun openAllAlbums(categoryId: Int) {
+        if (!navigator.push(AppRoute.AllAlbums(categoryId))) return
         allAlbums?.start(categoryId)
-        navigator.push(AppRoute.AllAlbums(categoryId))
     }
     fun openCategory(group: CategoryGroup, channel: CategoryChannel?) {
+        if (!navigator.push(AppRoute.CategoryAlbums(group.id, group.title, channel?.relationMetadataValueId, channel?.title))) return
         categoryAlbums?.start(group.id, channel?.relationMetadataValueId)
-        navigator.push(AppRoute.CategoryAlbums(group.id, group.title, channel?.relationMetadataValueId, channel?.title))
     }
     fun openAlbum(albumId: String) {
         navigator.push(AppRoute.AlbumPage(albumId))
@@ -367,7 +368,10 @@ internal fun XmAppContent(
     }
     val links = DiscoverLinks(::openSearch, ::openAllAlbums, { navigator.push(AppRoute.HotRanking(it)) }, ::openCategory, ::openAlbum, ::openAnchor)
     fun playSaved(albumId: String, trackId: String, positionMs: Long) {
-        playback?.playSaved(albumId, trackId, positionMs)
+        playback?.playSaved(albumId, trackId, positionMs, seekIfLoaded = true)
+    }
+    fun playHistoryEpisode(albumId: String, trackId: String, positionMs: Long) {
+        playback?.playSaved(albumId, trackId, positionMs, seekIfLoaded = false)
     }
     // 继续听 and 最近播放 bring a song back with the list it was played from, where it stopped.
     fun playSong(resume: SongResume) {
@@ -377,7 +381,7 @@ internal fun XmAppContent(
     var importing by remember { mutableStateOf(false) }
     val libraryLinks = LibraryLinks(
         onOpenAlbum = ::openAlbum,
-        onPlay = ::playSaved,
+        onPlay = ::playHistoryEpisode,
         onPlaySong = ::playSong,
         onOpenRecent = { navigator.push(AppRoute.Recent) },
         onOpenSection = { navigator.push(AppRoute.LibraryPage(it.name)) },
@@ -398,24 +402,30 @@ internal fun XmAppContent(
         }
     }
     fun openImport(identity: String? = null) {
-        if (stack.lastOrNull() !is AppRoute.ImportLogin) accounts?.beginImport()
-        navigator.push(AppRoute.ImportLogin(identity))
+        val wasImport = stack.lastOrNull() is AppRoute.ImportLogin
+        if (!navigator.push(AppRoute.ImportLogin(identity))) return
+        if (!wasImport) accounts?.beginImport()
     }
     fun openBookDetail(book: Book, origins: List<SearchBook> = emptyList()) {
+        if (!navigator.push(AppRoute.BookDetail(encodeBookRoute(book)))) return
         if (origins.isNotEmpty()) {
             bookOriginsCache[book.bookUrl] = origins
             bookManager?.saveSwitchSources(book, origins)
         }
-        navigator.push(AppRoute.BookDetail(encodeBookRoute(book)))
     }
     fun openBookReader(book: Book, chapterIndex: Int = -1, fromShelf: Boolean = false) {
         if (activeBookReader != null) return
+        val route = AppRoute.BookReader(encodeBookRoute(book), chapterIndex)
+        if (!navigator.push(route)) return
         // Synchronously warm in-memory TOC & cached chapter so frame 0 renders real text cleanly.
         bookManager?.warmCacheSync(book, chapterIndex)
         bookOpenFromShelf = fromShelf
         bookOpenRect = if (fromShelf) bookCoverRegistry[book.bookUrl] else null
         bookReaderClosing = false
-        navigator.push(AppRoute.BookReader(encodeBookRoute(book), chapterIndex))
+    }
+    fun openAiSettingsFromAnywhere() {
+        stack.remove(AppRoute.Player)
+        navigator.push(AppRoute.AiSettings, bypassCooldown = true)
     }
     fun closeBookReader() {
         if (activeBookReader == null || bookReaderClosing) return
@@ -455,52 +465,59 @@ internal fun XmAppContent(
         }
     }
 
-    val colors = ShortNavigationBarItemDefaults.colors(
-        selectedIconColor = MaterialTheme.colorScheme.primary,
-        selectedTextColorTopIconPosition = MaterialTheme.colorScheme.primary,
-        selectedTextColorStartIconPosition = MaterialTheme.colorScheme.primary,
-        selectedIndicatorColor = Color.Transparent,
-        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
     val spatial = rememberPageSlideSpec()
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     var dockHeight by remember { mutableStateOf(0.dp) }
+    var railExpandedOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val routeDecorator = remember(onRoutePopped) {
         NavEntryDecorator<NavKey>(onPop = onRoutePopped) { entry ->
             CompositionLocalProvider(LocalDockHeight provides dockHeight) { entry.Content() }
         }
     }
+    ProvideWindowAdaptiveSpec {
+    val windowSpec = LocalWindowSpec.current
+    val bottomBar = !windowSpec.useSideNav
+    val railExpanded = railExpandedOverride ?: windowSpec.expandRailByDefault
     CompositionLocalProvider(
         LocalBookCoverRegistry provides bookCoverRegistry,
         io.github.marckuku.listentime.ui.components.LocalMusicLookup provides ::openLookup,
+        io.github.marckuku.listentime.ui.components.LocalOpenAiSettings provides ::openAiSettingsFromAnywhere,
     ) {
     Box(Modifier.fillMaxSize()) {
-    NavigationSuiteScaffold(
-        state = suite,
-        navigationSuiteType = if (bottomBar) NavigationSuiteType.None else navigationType,
-        navigationItems = {
-            CompositionLocalProvider(LocalRippleConfiguration provides null) {
-                tabOrder.forEach { destination ->
-                    val active = destination == selected
-                    NavigationSuiteItem(
-                        selected = active, onClick = { onSelect(destination) },
-                        icon = { Icon(if (active) destination.selectedIcon else destination.icon, contentDescription = null) },
-                        label = { Text(stringResource(destination.label)) },
-                        colors = colors, navigationSuiteType = navigationType,
-                    )
-                }
-            }
-        },
-    ) {
+    Row(Modifier.fillMaxSize().zIndex(if (readerCoveredByRoute) 2f else 0f)) {
+        if (windowSpec.useSideNav) {
+            TabletNavigationRail(
+                destinations = tabOrder,
+                selected = selected,
+                onSelect = { target ->
+                    if (!isHome) stack.removeAll { it != AppRoute.Home }
+                    onSelect(target)
+                },
+                expanded = railExpanded,
+                canExpand = windowSpec.canExpandRail,
+                onToggleExpanded = { railExpandedOverride = !railExpanded },
+            )
+        }
         // Each route reserves space at the end of its scrollable content, never below the viewport.
-        Box(Modifier.fillMaxSize().imePadding()) {
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .then(
+                    if (windowSpec.useSideNav) {
+                        Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                    } else {
+                        Modifier
+                    },
+                )
+                .imePadding(),
+        ) {
             val density = LocalDensity.current
             val bottomInset = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
             NavDisplay(
                 backStack = pages,
-                onBack = { if (!isPlayer && activeBookReader == null) navigator.pop() },
+                onBack = { if (!isPlayer && (activeBookReader == null || readerCoveredByRoute)) navigator.pop() },
                 modifier = Modifier.fillMaxSize()
                     .consumeWindowInsets(bottomInset)
                     .clipToBounds(),
@@ -513,18 +530,97 @@ internal fun XmAppContent(
                     entry<AppRoute.Home> {
                         Surface(Modifier.fillMaxSize()) {
                             Crossfade(selected, animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(), label = "tab") { tab ->
+                                val meDetailPane: @Composable (MeSettingSection) -> Unit = { section ->
+                                    val app = LocalContext.current.applicationContext as? XmApplication
+                                    CompositionLocalProvider(LocalHideBackNavigation provides true) {
+                                        Crossfade(
+                                            targetState = section,
+                                            animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+                                            label = "meDetail",
+                                        ) { activeSection ->
+                                            when (activeSection) {
+                                                MeSettingSection.Listen -> if (app != null) {
+                                                    ListenSettingsPage(
+                                                        accounts = accountState,
+                                                        accountAvatars = accounts?.avatars.orEmpty(),
+                                                        accountBusy = accounts?.busy == true,
+                                                        accountErrorCode = accounts?.errorCode,
+                                                        onAccounts = { navigator.push(AppRoute.Accounts) },
+                                                        onLogin = ::openPhone,
+                                                        uploader = playback?.historyUpload,
+                                                        episodeCache = app.episodeCache,
+                                                        speech = app.speech,
+                                                        onOpenGlossaries = { navigator.push(AppRoute.SpeechGlossaries) },
+                                                        onBack = {},
+                                                    )
+                                                }
+                                                MeSettingSection.Music -> if (app != null) {
+                                                    val protocolSettings = plugins?.protocolSettings?.collectAsStateWithLifecycle()?.value
+                                                        ?: io.github.marckuku.listentime.core.plugin.ProtocolSettings()
+                                                    MusicSettingsPage(
+                                                        pluginCount = installedPlugins.count { it.enabled },
+                                                        quality = app.musicQuality,
+                                                        cache = app.musicMediaCache,
+                                                        onPlugins = { navigator.push(AppRoute.Plugins) },
+                                                        protocols = protocolSettings,
+                                                        onProtocolToggle = plugins?.let { vm -> { protocol, enabled -> vm.setProtocolEnabled(protocol, enabled) } },
+                                                        onBack = {},
+                                                    )
+                                                }
+                                                MeSettingSection.Book -> if (bookManager != null) {
+                                                    BookSettingsPage(
+                                                        bookManager = bookManager,
+                                                        onOpenSources = { navigator.push(AppRoute.BookSources) },
+                                                        onOpenTts = { navigator.push(AppRoute.BookTts) },
+                                                        onBack = {},
+                                                    )
+                                                }
+                                                MeSettingSection.Appearance -> if (app != null) {
+                                                    AppearanceScreen(app.appearance) {}
+                                                }
+                                                MeSettingSection.Downloads -> if (downloads != null) {
+                                                    DownloadsScreen(
+                                                        downloads, ::openAlbum, nowPlaying = nowPlaying,
+                                                        onPlay = { albumId, trackId -> playback?.playEpisode(albumId, trackId) },
+                                                        onPlaySongs = { songs, index -> musicPlayer?.playback?.playList(songs, index, source = MusicPlaySource(MusicPlaySource.Type.Download)) },
+                                                        onBack = {},
+                                                    )
+                                                }
+                                                MeSettingSection.Ai -> if (app != null) {
+                                                    val voicePool by app.books.multiRoleStore.voicePool.collectAsStateWithLifecycle()
+                                                    AiSettingsPage(
+                                                        store = app.aiSettings,
+                                                        client = app.aiClient,
+                                                        voicePoolSummary = voicePoolSummaryText(voicePool),
+                                                        onOpenVoicePool = { navigator.push(AppRoute.VoicePool) },
+                                                        onEnabledChanged = { app.bookReadAloud.refreshMultiRoleBindings(requeue = true) },
+                                                        onBack = {},
+                                                    )
+                                                }
+                                                MeSettingSection.Backup -> if (app != null) {
+                                                    BackupPage(app.backup) {}
+                                                }
+                                                MeSettingSection.About -> if (app != null) {
+                                                    AboutPage(app.updates, { navigator.push(AppRoute.Licenses()) }) {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 TabContent(tab, stateHolder, accounts, discover, categories, rankings, hotWords, links,
                                     { navigator.push(AppRoute.Accounts) }, ::openPhone, library, downloads, ::openAlbum, ::openAnchor, { albumId, trackId, positionMs -> playback?.playSaved(albumId, trackId, positionMs) },
                                     { albumId, trackId -> playback?.playEpisode(albumId, trackId) },
                                     { songs -> musicPlayer?.playback?.playList(songs, 0, source = MusicPlaySource(MusicPlaySource.Type.Download)) }, plugins, { navigator.push(AppRoute.Plugins) }, musicBrowse,
                                     { sheet, ranking -> openMusic(if (ranking) MusicDetailKind.TopList else MusicDetailKind.Sheet, sheet) },
                                     { navigator.push(AppRoute.MusicSearch) }, libraryTab = libraryTab, onDownloads = { navigator.push(AppRoute.Downloads) },
+                                    onAiSettings = { navigator.push(AppRoute.AiSettings) },
                                     onAppearance = { navigator.push(AppRoute.Appearance) },
                                     onListenSettings = { navigator.push(AppRoute.ListenSettings) },
                                     onMusicSettings = { navigator.push(AppRoute.MusicSettings) },
                                     onBookSettings = { navigator.push(AppRoute.BookSettings) },
                                     onBackup = { navigator.push(AppRoute.Backup) },
                                     onAbout = { navigator.push(AppRoute.About) },
+                                    meDetailPane = meDetailPane,
                                     contentPreference = contentPreference, onContentPreference = onContentPreference,
                                     bookManager = bookManager,
                                     updates = updates,
@@ -651,7 +747,7 @@ internal fun XmAppContent(
                                     onOpenSheet = { navigator.push(AppRoute.LocalSheet(it)) },
                                     onOpenStarred = { openMusic(MusicDetailKind.Sheet, it) },
                                     modules = contentPreference,
-                                    onPlayEpisode = ::playSaved,
+                                    onPlayEpisode = ::playHistoryEpisode,
                                     onPlaySong = ::playSong,
                                     onPlay = { music.playback.playNow(it, MusicPlaySource(MusicPlaySource.Type.Single)) },
                                     onPlayNext = { music.playback.addNext(it) },
@@ -661,14 +757,15 @@ internal fun XmAppContent(
                     }
                     entry<AppRoute.Recent> {
                         Surface(Modifier.fillMaxSize()) {
-                            if (library != null) RecentScreen(library, nowPlaying, { navigator.pop() }, ::playSaved, ::playSong, contentPreference)
+                            if (library != null) RecentScreen(library, nowPlaying, { navigator.pop() }, ::playHistoryEpisode, ::playSong, contentPreference)
                         }
                     }
                     entry<AppRoute.LibraryPage> { route ->
                         Surface(Modifier.fillMaxSize()) {
                             val section = LibrarySection.entries.firstOrNull { it.name == route.section }
                             if (library != null && section != null) {
-                                LibrarySectionScreen(library, section, { navigator.pop() }, ::openAlbum, ::openAnchor, ::playSaved)
+                                val onPlaySection = if (section == LibrarySection.Bookmarks) ::playSaved else ::playHistoryEpisode
+                                LibrarySectionScreen(library, section, { navigator.pop() }, ::openAlbum, ::openAnchor, onPlaySection)
                             }
                         }
                     }
@@ -681,6 +778,30 @@ internal fun XmAppContent(
                                 downloads, ::openAlbum, nowPlaying = nowPlaying,
                                 onPlay = { albumId, trackId -> playback?.playEpisode(albumId, trackId) },
                                 onPlaySongs = { songs, index -> musicPlayer?.playback?.playList(songs, index, source = MusicPlaySource(MusicPlaySource.Type.Download)) },
+                                onBack = { navigator.pop() },
+                            )
+                        }
+                    }
+                    entry<AppRoute.AiSettings> {
+                        val app = LocalContext.current.applicationContext as XmApplication
+                        val voicePool by app.books.multiRoleStore.voicePool.collectAsStateWithLifecycle()
+                        Surface(Modifier.fillMaxSize()) {
+                            AiSettingsPage(
+                                store = app.aiSettings,
+                                client = app.aiClient,
+                                voicePoolSummary = voicePoolSummaryText(voicePool),
+                                onOpenVoicePool = { navigator.push(AppRoute.VoicePool) },
+                                onEnabledChanged = { app.bookReadAloud.refreshMultiRoleBindings(requeue = true) },
+                                onBack = { navigator.pop() },
+                            )
+                        }
+                    }
+                    entry<AppRoute.VoicePool> {
+                        val app = LocalContext.current.applicationContext as XmApplication
+                        Surface(Modifier.fillMaxSize()) {
+                            VoicePoolScreen(
+                                bookManager = app.books,
+                                readAloud = app.bookReadAloud,
                                 onBack = { navigator.pop() },
                             )
                         }
@@ -773,6 +894,7 @@ internal fun XmAppContent(
                                 BookTtsSourcesScreen(
                                     bookManager = bookManager,
                                     readAloud = app.bookReadAloud,
+                                    onOpenVoicePool = { navigator.push(AppRoute.VoicePool) },
                                     onBack = { navigator.pop() },
                                 )
                             }
@@ -847,8 +969,10 @@ internal fun XmAppContent(
             }
             Column(
                 Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
                     .onSizeChanged { dockHeight = with(density) { it.height.toDp() } }
                     .windowInsetsPadding(bottomInset),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 val hasItem = holding?.active == true
                 if (hasItem) {
@@ -891,33 +1015,34 @@ internal fun XmAppContent(
     val readerRoute = activeBookReader
     val readerBook = remember(readerRoute?.bookJson) { readerRoute?.let { decodeBookRoute(it.bookJson) } }
     if (readerRoute != null && readerBook != null && bookManager != null) {
-        BookReaderOverlayHost(
-            book = readerBook,
-            fallbackRect = bookOpenRect,
-            coverRegistry = bookCoverRegistry,
-            useShelfAnchor = bookOpenFromShelf,
-            closing = bookReaderClosing,
-            onClosed = {
-                stack.removeAll { it is AppRoute.BookReader }
-                bookReaderClosing = false
-                bookOpenRect = null
-                bookOpenFromShelf = false
-            },
-        ) { openSettled ->
-            BackHandler(enabled = !bookReaderClosing && !isPlayer) { closeBookReader() }
-            BookReaderScreen(
-                initialBook = readerBook,
-                startChapterIndex = readerRoute.chapterIndex,
-                bookManager = bookManager,
-                readAloud = readAloud,
-                onOpenPlayer = ::openPlayer,
-                playerVisible = isPlayer,
-                openSettled = openSettled,
-                isClosing = bookReaderClosing,
-                onBack = ::closeBookReader,
-            )
+        Box(Modifier.fillMaxSize().zIndex(1f)) {
+            BookReaderOverlayHost(
+                book = readerBook,
+                fallbackRect = bookOpenRect,
+                coverRegistry = bookCoverRegistry,
+                useShelfAnchor = bookOpenFromShelf,
+                closing = bookReaderClosing,
+                onClosed = {
+                    stack.removeAll { it is AppRoute.BookReader }
+                    bookReaderClosing = false
+                    bookOpenRect = null
+                    bookOpenFromShelf = false
+                },
+            ) { openSettled ->
+                BackHandler(enabled = !bookReaderClosing && !isPlayer && !readerCoveredByRoute) { closeBookReader() }
+                BookReaderScreen(
+                    initialBook = readerBook,
+                    startChapterIndex = readerRoute.chapterIndex,
+                    bookManager = bookManager,
+                    readAloud = readAloud,
+                    onOpenPlayer = ::openPlayer,
+                    playerVisible = isPlayer || readerCoveredByRoute,
+                    openSettled = openSettled,
+                    isClosing = bookReaderClosing,
+                    onBack = ::closeBookReader,
+                )
+            }
         }
-    }
     }
     }
     // What the player opens on is what the mini player shows, so the two can never disagree.
@@ -976,6 +1101,8 @@ internal fun XmAppContent(
     }
     // 应用更新 shows wherever the listener is: the automatic check may have found a release while 关于 was closed.
     if (updates != null) io.github.marckuku.listentime.ui.components.UpdateDialogs(updates)
+    }
+    }
 }
 
 @Composable
@@ -986,10 +1113,12 @@ private fun TabContent(destination: Destination, holder: SaveableStateHolder, ac
     onPlayEpisode: (String, String) -> Unit, onPlaySongs: (List<MusicItem>) -> Unit = {}, plugins: PluginsViewModel? = null, onPlugins: () -> Unit = {},
     musicBrowse: MusicBrowseViewModel? = null, onOpenSheet: (MusicSheet, Boolean) -> Unit = { _, _ -> }, onMusicSearch: () -> Unit = {},
     onDownloads: () -> Unit = {},
+    onAiSettings: () -> Unit = {},
     onAppearance: () -> Unit = {}, onListenSettings: () -> Unit = {}, onMusicSettings: () -> Unit = {},
     onBookSettings: () -> Unit = {},
     onBackup: () -> Unit = {},
     onAbout: () -> Unit = {},
+    meDetailPane: (@Composable (MeSettingSection) -> Unit)? = null,
     contentPreference: ContentModules = ContentModules(), onContentPreference: (ContentModules) -> Unit = {},
     libraryTab: (@Composable () -> Unit)? = null,
     bookManager: BookManager? = null,
@@ -1054,25 +1183,88 @@ private fun TabContent(destination: Destination, holder: SaveableStateHolder, ac
                     val active = tasks.size - done
                     stringResource(R.string.downloads_storage_summary, done, active)
                 }
-                MeScreen(
-                    viewModel = accounts,
-                    language = language,
-                    preference = contentPreference,
-                    onPreference = onContentPreference,
-                    onLanguage = { showLanguage = true },
-                    onAppearance = onAppearance,
-                    onDownloads = onDownloads,
-                    onListen = onListenSettings,
-                    onMusic = onMusicSettings,
-                    onBook = onBookSettings,
-                    onBackup = onBackup,
-                    onAbout = onAbout,
-                    musicSummary = musicSummary,
-                    bookSummary = bookSummary,
-                    appearanceSummary = appearanceSummary,
-                    downloadsSummary = downloadsSummary,
-                    versionLabel = updates?.versionLabel?.let { "v$it" },
-                )
+                val aiConfig = (LocalContext.current.applicationContext as? XmApplication)
+                    ?.aiSettings?.config?.collectAsStateWithLifecycle()?.value
+                val aiSummary = aiConfig?.let { aiSummaryText(it) }
+                val windowSpec = LocalWindowSpec.current
+                val defaultMeSection = when (contentPreference.first) {
+                    ContentPreference.Listen -> MeSettingSection.Listen
+                    ContentPreference.Music -> MeSettingSection.Music
+                    ContentPreference.Book -> MeSettingSection.Book
+                }
+                var activeMeSection by rememberSaveable { mutableStateOf(defaultMeSection) }
+                LaunchedEffect(contentPreference) {
+                    val invalid = (activeMeSection == MeSettingSection.Listen && ContentPreference.Listen !in contentPreference.enabled) ||
+                        (activeMeSection == MeSettingSection.Music && ContentPreference.Music !in contentPreference.enabled) ||
+                        (activeMeSection == MeSettingSection.Book && ContentPreference.Book !in contentPreference.enabled)
+                    if (invalid) activeMeSection = defaultMeSection
+                }
+                if (windowSpec.isDualPane && meDetailPane != null) {
+                    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                    Row(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier
+                                .width(windowSpec.listPaneWidth)
+                                .fillMaxHeight()
+                                .drawBehind {
+                                    drawLine(
+                                        color = dividerColor,
+                                        start = Offset(size.width - 0.5.dp.toPx(), 0f),
+                                        end = Offset(size.width - 0.5.dp.toPx(), size.height),
+                                        strokeWidth = 1.dp.toPx(),
+                                    )
+                                },
+                        ) {
+                            MeScreen(
+                                viewModel = accounts,
+                                language = language,
+                                preference = contentPreference,
+                                onPreference = onContentPreference,
+                                onLanguage = { showLanguage = true },
+                                onAppearance = { activeMeSection = MeSettingSection.Appearance },
+                                onDownloads = { activeMeSection = MeSettingSection.Downloads },
+                                onAiSettings = { activeMeSection = MeSettingSection.Ai },
+                                onListen = { activeMeSection = MeSettingSection.Listen },
+                                onMusic = { activeMeSection = MeSettingSection.Music },
+                                onBook = { activeMeSection = MeSettingSection.Book },
+                                onBackup = { activeMeSection = MeSettingSection.Backup },
+                                onAbout = { activeMeSection = MeSettingSection.About },
+                                musicSummary = musicSummary,
+                                bookSummary = bookSummary,
+                                appearanceSummary = appearanceSummary,
+                                downloadsSummary = downloadsSummary,
+                                aiSummary = aiSummary,
+                                versionLabel = updates?.versionLabel?.let { "v$it" },
+                                selectedSection = activeMeSection,
+                            )
+                        }
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            meDetailPane(activeMeSection)
+                        }
+                    }
+                } else {
+                    MeScreen(
+                        viewModel = accounts,
+                        language = language,
+                        preference = contentPreference,
+                        onPreference = onContentPreference,
+                        onLanguage = { showLanguage = true },
+                        onAppearance = onAppearance,
+                        onDownloads = onDownloads,
+                        onAiSettings = onAiSettings,
+                        onListen = onListenSettings,
+                        onMusic = onMusicSettings,
+                        onBook = onBookSettings,
+                        onBackup = onBackup,
+                        onAbout = onAbout,
+                        musicSummary = musicSummary,
+                        bookSummary = bookSummary,
+                        appearanceSummary = appearanceSummary,
+                        downloadsSummary = downloadsSummary,
+                        aiSummary = aiSummary,
+                        versionLabel = updates?.versionLabel?.let { "v$it" },
+                    )
+                }
                 if (showLanguage) LanguageDialog(language, { showLanguage = false; setAppLanguage(it) }, { showLanguage = false })
             }
         }

@@ -45,10 +45,22 @@ internal object PronounCorrector {
     }
 
     private fun compilePatterns(entries: List<GlossaryEntry>): List<EntityPattern>? {
-        val glossaryPatterns = entries
-            .filter { it.pronoun != GlossaryPronoun.None && it.term.isNotEmpty() }
-            .distinctBy { it.term }
-            .map { EntityPattern(it.term, it.pronoun, fromGlossary = true) }
+        val glossaryPatterns = buildList {
+            val seen = HashSet<String>()
+            for (entry in entries) {
+                if (entry.pronoun == GlossaryPronoun.None) continue
+                val term = entry.term.trim()
+                if (term.isNotEmpty() && seen.add(term)) {
+                    add(EntityPattern(term, entry.pronoun, fromGlossary = true))
+                }
+                for (nick in entry.nicknames) {
+                    val clean = nick.trim()
+                    if (clean.isNotEmpty() && seen.add(clean)) {
+                        add(EntityPattern(clean, entry.pronoun, fromGlossary = true))
+                    }
+                }
+            }
+        }
         if (glossaryPatterns.isEmpty()) return null
 
         val glossaryTerms = glossaryPatterns.mapTo(HashSet()) { it.text }

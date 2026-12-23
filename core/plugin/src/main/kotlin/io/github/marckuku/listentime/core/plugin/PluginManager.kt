@@ -101,6 +101,12 @@ data class InstalledPlugin(
 
 data class PluginSubscription(val name: String, val url: String)
 
+/** Exportable snapshot of installed music plugins, their script files, metadata, subscriptions, protocol toggles and resolver routing. */
+data class PluginBackupExport(
+    val indexJson: String,
+    val files: List<Pair<String, File>>,
+)
+
 /** The outcome of installing one plugin file or link. */
 sealed interface InstallResult {
     data class Installed(val platform: String, val version: String? = null, val displayName: String = platform) : InstallResult
@@ -538,6 +544,76 @@ class PluginManager(context: Context, client: OkHttpClient) {
         publish()
         writeSnapshot(encodeIndexSnapshot())
     }
+
+    /** Captures the plugin index (meta, subscriptions, protocols, resolver routing) and installed script files for backup. */
+    suspend fun exportBackup(): PluginBackupExport {
+        start()
+        val (snapshot, fileNames) = lock.withLock {
+            encodeIndexSnapshot() to records.map { it.first }
+        }
+        val files = withContext(Dispatchers.IO) {
+            fileNames.distinct().mapNotNull { name ->
+                if (!isSafePluginFileName(name)) return@mapNotNull null
+                val target = File(folder, name)
+                if (target.isFile) name to target else null
+            }
+        }
+        return PluginBackupExport(snapshot, files)
+    }
+
+    /** Replaces installed plugins, scripts, subscriptions, protocol toggles and resolver routing from a validated backup. */
+    suspend fun restoreBackup(
+        indexJson: String,
+        pluginScripts: Map<String, ByteArray>,
+    ) {
+        // Validate JSON syntax before touching live state.
+        val parsed = Json.parseToJsonElement(indexJson) as? JsonObject
+            ?: throw IllegalArgumentException("Invalid plugins index JSON")
+        val referencedFiles = (parsed["plugins"] as? JsonArray).orEmpty().mapNotNull { element ->
+            (element as? JsonObject)?.text("file")?.takeIf(::isSafePluginFileName)
+        }.toSet()
+
+        val staleHosts = mutableListOf<PluginHost>()
+        lock.withLock {
+            staleHosts.addAll(hosts.values)
+            hosts.clear()
+            withContext(Dispatchers.IO) {
+                folder.mkdirs()
+                // Remove old script files that are no longer part of the restored snapshot.
+                folder.listFiles().orEmpty().forEach { existing ->
+                    if (existing.isFile && existing.name != "index.json" && existing.name != "index.json.bak" && existing.name !in referencedFiles) {
+                        existing.delete()
+                    }
+                }
+                for ((name, bytes) in pluginScripts) {
+                    if (!isSafePluginFileName(name) || name !in referencedFiles) continue
+                    val target = File(folder, name)
+                    val tmp = File(folder, "$name.tmp")
+                    tmp.writeBytes(bytes)
+                    if (!tmp.renameTo(target)) {
+                        target.writeBytes(bytes)
+                        tmp.delete()
+                    }
+                }
+            }
+            writeSnapshot(indexJson)
+            withContext(Dispatchers.IO) { read() }
+            publish()
+        }
+        staleHosts.forEach { it.close() }
+        if (savedRuntimeVersion < CurrentRuntimeVersion) {
+            start()
+        }
+    }
+
+    private fun isSafePluginFileName(name: String): Boolean =
+        name.isNotBlank() &&
+            name != "index.json" &&
+            name != "index.json.bak" &&
+            !name.startsWith(".") &&
+            '/' !in name &&
+            '\\' !in name &&
+            ".." !in name
 
     private fun read() {
         val root = try {

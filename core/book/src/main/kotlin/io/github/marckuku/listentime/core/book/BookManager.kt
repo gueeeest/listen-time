@@ -1,5 +1,7 @@
 package io.github.marckuku.listentime.core.book
 
+import io.github.marckuku.listentime.core.ai.AiSettingsStore
+import io.github.marckuku.listentime.core.ai.LlmClient
 import io.github.marckuku.listentime.core.book.engine.BookHttpClient
 import io.github.marckuku.listentime.core.book.engine.BookNetworkUtils
 import io.github.marckuku.listentime.core.book.engine.BookRateLimiter
@@ -23,7 +25,9 @@ import io.github.marckuku.listentime.core.book.store.BookSourceStore
 import io.github.marckuku.listentime.core.book.store.BookshelfStore
 import io.github.marckuku.listentime.core.book.store.ChapterCache
 import io.github.marckuku.listentime.core.book.store.HttpTtsStore
+import io.github.marckuku.listentime.core.book.store.HttpTtsUrlRefreshResult
 import io.github.marckuku.listentime.core.book.store.ReaderSettingsStore
+import io.github.marckuku.listentime.core.book.narration.VoiceReconcileReport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,10 +71,21 @@ data class SourceTestResult(
     val error: String? = null,
 )
 
+data class HttpTtsSyncOutcome(
+    val importResult: BookSourceImportResult,
+    val refreshDiff: HttpTtsUrlRefreshResult? = null,
+    val reconcile: VoiceReconcileReport = VoiceReconcileReport(),
+    val singleVoiceResetToSystem: Boolean = false,
+)
+
 /**
  * High-level coordinator for book sources, bookshelf, search, chapter loading and source switching.
  */
-class BookManager(rootDir: File) {
+class BookManager(
+    rootDir: File,
+    val aiSettings: AiSettingsStore? = null,
+    val aiClient: LlmClient? = null,
+) {
     private val bookDir = File(rootDir, "books").apply {
         mkdirs()
         io.github.marckuku.listentime.core.book.store.SourceStateStore.init(this)
@@ -86,6 +101,7 @@ class BookManager(rootDir: File) {
     val contentProcessor = BookContentProcessor(replaceRules)
     val readerSettingsStore = ReaderSettingsStore(bookDir)
     val httpTtsStore = HttpTtsStore(bookDir)
+    val multiRoleStore = io.github.marckuku.listentime.core.book.narration.MultiRoleStore(bookDir)
     val cacheDownloader = BookCacheDownloader(
         sourceStore = sourceStore,
         chapterCache = chapterCache,
@@ -100,6 +116,10 @@ class BookManager(rootDir: File) {
     val searchHistory: StateFlow<List<String>> = searchHistoryStore.history
     val chapterCacheVersion: StateFlow<Int> = chapterCache.version
     val cacheTasks: StateFlow<Map<String, BookCacheTask>> = cacheDownloader.tasks
+
+    init {
+        reconcileTtsReferences()
+    }
 
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefetchSemaphore = Semaphore(MAX_PREFETCH_CONCURRENCY)
@@ -360,30 +380,150 @@ class BookManager(rootDir: File) {
 
     fun removeSource(sourceUrl: String) = removeSources(setOf(sourceUrl))
 
-    fun importHttpTtsFromText(rawJson: String): BookSourceImportResult =
-        httpTtsStore.importJson(rawJson)
-
-    suspend fun importHttpTtsFromUrl(url: String): Result<BookSourceImportResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            val trimmed = url.trim()
-            require(BookNetworkUtils.isAbsUrl(trimmed)) { "Invalid URL" }
-            val req = Request.Builder()
-                .url(trimmed)
-                .header("User-Agent", DEFAULT_BOOK_USER_AGENT)
-                .get()
-                .build()
-            val body = BookHttpClient.defaultClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                BookNetworkUtils.decodeResponse(resp, "UTF-8")
-            }
-            httpTtsStore.importJson(body)
-        }
+    fun importHttpTtsFromText(rawJson: String): BookSourceImportResult {
+        val result = httpTtsStore.importJson(rawJson)
+        reconcileTtsReferences()
+        return result
     }
 
+    suspend fun importHttpTtsFromUrl(url: String): Result<BookSourceImportResult> =
+        syncHttpTtsUrl(url, isRefresh = false).map { it.importResult }
+
+    suspend fun refreshHttpTtsSource(sourceId: Long): Result<HttpTtsSyncOutcome> {
+        val targetUrl = httpTtsStore.get(sourceId)?.importUrl?.trim().orEmpty()
+        if (targetUrl.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No import URL"))
+        }
+        return syncHttpTtsUrl(targetUrl, isRefresh = true)
+    }
+
+    suspend fun refreshAllHttpTtsUrls(): Result<HttpTtsSyncOutcome> = withContext(Dispatchers.IO) {
+        val urls = httpTtsStore.sources.value.mapNotNull { it.importUrl?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+        if (urls.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("No linked HTTP TTS sources"))
+        }
+        var addedSources = 0
+        var updatedSources = 0
+        var removedSources = 0
+        var addedVoices = 0
+        var removedVoices = 0
+        val removedIds = LinkedHashSet<Long>()
+        val updatedIds = LinkedHashSet<Long>()
+        val removedTones = LinkedHashMap<Long, Set<String>>()
+        var resetPoolSlots = 0
+        var removedPoolVoices = 0
+        var resetCharacters = 0
+        var singleReset = false
+        var succeeded = 0
+        var lastErr: Throwable? = null
+
+        for (url in urls) {
+            val res = syncHttpTtsUrl(url, isRefresh = true)
+            res.onSuccess { outcome ->
+                succeeded++
+                outcome.refreshDiff?.let { d ->
+                    addedSources += d.addedSources
+                    updatedSources += d.updatedSources
+                    removedSources += d.removedSources
+                    addedVoices += d.addedVoices
+                    removedVoices += d.removedVoices
+                    removedIds.addAll(d.removedSourceIds)
+                    updatedIds.addAll(d.updatedSourceIds)
+                    d.removedTonesBySource.forEach { (k, v) -> removedTones[k] = removedTones[k].orEmpty() + v }
+                }
+                resetPoolSlots += outcome.reconcile.resetPoolSlots
+                removedPoolVoices += outcome.reconcile.removedPoolVoices
+                resetCharacters += outcome.reconcile.resetCharacters
+                if (outcome.singleVoiceResetToSystem) singleReset = true
+            }.onFailure { lastErr = it }
+        }
+
+        if (succeeded == 0) {
+            return@withContext Result.failure(lastErr ?: IllegalStateException("Refresh failed"))
+        }
+        val combinedDiff = HttpTtsUrlRefreshResult(
+            addedSources = addedSources,
+            updatedSources = updatedSources,
+            removedSources = removedSources,
+            addedVoices = addedVoices,
+            removedVoices = removedVoices,
+            removedSourceIds = removedIds,
+            updatedSourceIds = updatedIds,
+            removedTonesBySource = removedTones,
+        )
+        Result.success(
+            HttpTtsSyncOutcome(
+                importResult = BookSourceImportResult(addedSources, updatedSources, 0),
+                refreshDiff = combinedDiff,
+                reconcile = VoiceReconcileReport(resetPoolSlots, removedPoolVoices, resetCharacters),
+                singleVoiceResetToSystem = singleReset,
+            ),
+        )
+    }
+
+    private suspend fun syncHttpTtsUrl(url: String, isRefresh: Boolean): Result<HttpTtsSyncOutcome> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val trimmed = url.trim()
+                require(BookNetworkUtils.isAbsUrl(trimmed)) { "Invalid URL" }
+                val req = Request.Builder()
+                    .url(trimmed)
+                    .header("User-Agent", DEFAULT_BOOK_USER_AGENT)
+                    .get()
+                    .build()
+                val body = BookHttpClient.defaultClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    BookNetworkUtils.decodeResponse(resp, "UTF-8")
+                }
+                val parsed = HttpTtsSource.parseList(body)
+                if (parsed.isEmpty()) error("No valid HTTP TTS config")
+                val diff = httpTtsStore.refreshFromUrl(trimmed, parsed, isInitialImport = !isRefresh)
+                (diff.updatedSourceIds + diff.removedSourceIds).forEach { id ->
+                    val key = "httpTts:$id"
+                    SourceJsScopeCache.clear(key)
+                    BookRateLimiter.clear(key)
+                }
+                diff.removedSourceIds.forEach { id ->
+                    io.github.marckuku.listentime.core.book.store.SourceStateStore.removeAll("httpTts:$id")
+                }
+                var activeToneRemoved = false
+                val curSettings = readerSettingsStore.settings.value
+                diff.removedTonesBySource.forEach { (srcId, removedTones) ->
+                    val key = "httpTts:$srcId"
+                    val selectedTone = io.github.marckuku.listentime.core.book.store.SourceStateStore.getSelectedToneId(key)
+                    if (selectedTone != null && selectedTone in removedTones) {
+                        io.github.marckuku.listentime.core.book.store.SourceStateStore.setSelectedToneId(key, null)
+                        if (curSettings.ttsHttpSourceId == srcId && curSettings.ttsEngineType == TtsEngineType.Http) {
+                            activeToneRemoved = true
+                        }
+                    }
+                }
+                val (reconcile, singleReset) = reconcileTtsReferences(forceSingleSystemFallback = activeToneRemoved)
+                HttpTtsSyncOutcome(
+                    importResult = BookSourceImportResult(diff.addedSources, diff.updatedSources, 0),
+                    refreshDiff = diff,
+                    reconcile = reconcile,
+                    singleVoiceResetToSystem = singleReset,
+                )
+            }
+        }
+
     fun saveHttpTts(source: HttpTtsSource): HttpTtsSource {
-        SourceJsScopeCache.clear(source.getKey())
-        BookRateLimiter.clear(source.getKey())
-        return httpTtsStore.upsert(source)
+        val key = source.getKey()
+        SourceJsScopeCache.clear(key)
+        BookRateLimiter.clear(key)
+        val saved = httpTtsStore.upsert(source)
+        val selectedTone = io.github.marckuku.listentime.core.book.store.SourceStateStore.getSelectedToneId(key)
+        val toneRemoved = selectedTone != null && saved.speakers.none { it.toneID == selectedTone }
+        if (toneRemoved) {
+            io.github.marckuku.listentime.core.book.store.SourceStateStore.setSelectedToneId(key, null)
+        }
+        val curSettings = readerSettingsStore.settings.value
+        val activeToneRemoved = toneRemoved &&
+            curSettings.ttsHttpSourceId == saved.id &&
+            curSettings.ttsEngineType == TtsEngineType.Http
+        reconcileTtsReferences(forceSingleSystemFallback = activeToneRemoved)
+        return saved
     }
 
     fun removeHttpTts(id: Long) = removeHttpTts(setOf(id))
@@ -397,14 +537,14 @@ class BookManager(rootDir: File) {
         }
         httpTtsStore.removeAll(ids)
         if (readerSettingsStore.settings.value.ttsHttpSourceId in ids) {
-            val nextId = httpTtsStore.sources.value.firstOrNull()?.id
             readerSettingsStore.update { cur ->
                 cur.copy(
-                    ttsHttpSourceId = nextId,
-                    ttsEngineType = if (nextId == null) TtsEngineType.System else cur.ttsEngineType,
+                    ttsHttpSourceId = null,
+                    ttsEngineType = TtsEngineType.System,
                 )
             }
         }
+        reconcileTtsReferences()
     }
 
     fun clearHttpTts() {
@@ -422,6 +562,28 @@ class BookManager(rootDir: File) {
                 ttsEngineType = if (cur.ttsEngineType == TtsEngineType.Http) TtsEngineType.System else cur.ttsEngineType,
             )
         }
+        reconcileTtsReferences()
+    }
+
+    fun reconcileTtsReferences(forceSingleSystemFallback: Boolean = false): Pair<VoiceReconcileReport, Boolean> {
+        val valid = httpTtsStore.sources.value
+        val validIds = valid.mapTo(HashSet()) { it.id }
+        val curSettings = readerSettingsStore.settings.value
+        val curHttpId = curSettings.ttsHttpSourceId
+        val invalidSingleSource = curHttpId != null && curHttpId !in validIds
+        var singleReset = false
+        if (invalidSingleSource || forceSingleSystemFallback) {
+            val wasHttp = curSettings.ttsEngineType == TtsEngineType.Http
+            readerSettingsStore.update { cur ->
+                cur.copy(
+                    ttsHttpSourceId = if (invalidSingleSource) null else cur.ttsHttpSourceId,
+                    ttsEngineType = if (wasHttp && (invalidSingleSource || forceSingleSystemFallback)) TtsEngineType.System else cur.ttsEngineType,
+                )
+            }
+            singleReset = wasHttp
+        }
+        val report = multiRoleStore.reconcileHttpSources(valid)
+        return report to singleReset
     }
 
     fun setSourceEnabled(sourceUrl: String, enabled: Boolean) {
@@ -819,6 +981,181 @@ class BookManager(rootDir: File) {
 
     fun updateReaderSettings(transform: (ReaderSettings) -> ReaderSettings) {
         readerSettingsStore.update(transform)
+    }
+
+    /** Counts locally imported TXT/EPUB files on shelf and their total disk size for backup UI hints. */
+    fun localBooksStats(): LocalBooksStats {
+        val seen = HashSet<String>()
+        var totalBytes = 0L
+        var count = 0
+        for (book in shelfStore.books.value) {
+            if (!book.isLocal) continue
+            val f = localStore.fileFor(book) ?: continue
+            count++
+            if (seen.add(f.name)) {
+                totalBytes += f.length()
+            }
+        }
+        return LocalBooksStats(count = count, totalBytes = totalBytes)
+    }
+
+    /** Exports all reading-side state (sources, shelf, RSS, settings, purification, HTTP TTS, covers, and optional local files). */
+    fun exportBackup(includeLocalBooks: Boolean): BookBackupExport {
+        val assets = LinkedHashMap<String, File>()
+        val coversDirCanonical = runCatching { covers.coversDirectory.canonicalPath }.getOrNull()
+        val bgDirCanonical = runCatching { readerSettingsStore.backgroundsDirectory.canonicalPath }.getOrNull()
+
+        fun remapExportCover(path: String?): String? {
+            if (path.isNullOrBlank() || coversDirCanonical == null) return path
+            val f = File(path)
+            val parent = runCatching { f.parentFile?.canonicalPath }.getOrNull()
+            if (parent == coversDirCanonical && f.isFile && isSafeAssetFileName(f.name)) {
+                assets[ZIP_ASSET_COVER_PREFIX + f.name] = f
+                return BOOK_ASSET_COVER_PREFIX + f.name
+            }
+            return path
+        }
+
+        val localTocs = LinkedHashMap<String, List<BookChapter>>()
+        val exportedShelf = mutableListOf<Book>()
+        for (book in shelfStore.books.value) {
+            if (book.isLocal) {
+                if (!includeLocalBooks) continue
+                val file = localStore.fileFor(book) ?: continue
+                val safeName = localStore.localFileName(book) ?: continue
+                assets[ZIP_ASSET_LOCAL_PREFIX + safeName] = file
+                val toc = shelfStore.readChapters(book.bookUrl)
+                if (toc.isNotEmpty()) localTocs[book.bookUrl] = toc
+            }
+            exportedShelf.add(
+                book.snapshot().copy(
+                    coverUrl = remapExportCover(book.coverUrl),
+                    customCoverUrl = remapExportCover(book.customCoverUrl),
+                ),
+            )
+        }
+
+        val currentSettings = readerSettingsStore.settings.value
+        val exportedSettings = currentSettings.copy(
+            themePresets = currentSettings.themePresets.map { preset ->
+                val bgPath = preset.bgImagePath
+                if (bgPath.isNullOrBlank() || bgDirCanonical == null) {
+                    preset
+                } else {
+                    val f = File(bgPath)
+                    val parent = runCatching { f.parentFile?.canonicalPath }.getOrNull()
+                    if (parent == bgDirCanonical && f.isFile && isSafeAssetFileName(f.name)) {
+                        assets[ZIP_ASSET_BG_PREFIX + f.name] = f
+                        preset.copy(bgImagePath = BOOK_ASSET_BG_PREFIX + f.name)
+                    } else {
+                        preset.copy(bgImagePath = null)
+                    }
+                }
+            },
+        )
+
+        val data = BookBackupData(
+            includeLocalBooks = includeLocalBooks,
+            sources = sourceStore.sources.value,
+            shelf = exportedShelf,
+            rssFeeds = subscriptions.feeds.value,
+            rssRecords = subscriptions.reading.value,
+            readerSettings = exportedSettings,
+            purification = replaceRules.state.value,
+            httpTts = httpTtsStore.sources.value,
+            coverScope = covers.scope(),
+            localTocs = localTocs,
+            multiRole = multiRoleStore.exportBackup(),
+        )
+        return BookBackupExport(
+            data = data,
+            json = BookBackupData.encode(data),
+            assets = assets.entries.map { BookBackupAsset(it.key, it.value) },
+        )
+    }
+
+    /** Restores reading-side state from a validated [BookBackupData] and streaming asset opener. */
+    fun restoreBackup(
+        data: BookBackupData,
+        openAsset: (String) -> InputStream?,
+    ) {
+        cacheDownloader.cancelAll()
+
+        val bgDir = readerSettingsStore.backgroundsDirectory
+        val coversDir = covers.coversDirectory
+
+        fun restoreAssetFile(dir: File, entryPrefix: String, refPrefix: String, rawPath: String?): String? {
+            if (rawPath.isNullOrBlank()) return rawPath
+            if (!rawPath.startsWith(refPrefix)) return rawPath
+            val name = rawPath.removePrefix(refPrefix)
+            if (!isSafeAssetFileName(name)) return null
+            val stream = openAsset(entryPrefix + name) ?: return null
+            val target = File(dir, name)
+            return runCatching {
+                stream.use { writeStreamAtomically(target, it) }
+                target.absolutePath
+            }.getOrNull()
+        }
+
+        val restoredSettings = data.readerSettings.copy(
+            themePresets = data.readerSettings.themePresets.map { preset ->
+                val raw = preset.bgImagePath
+                if (raw.isNullOrBlank()) preset
+                else if (raw.startsWith(BOOK_ASSET_BG_PREFIX)) {
+                    preset.copy(bgImagePath = restoreAssetFile(bgDir, ZIP_ASSET_BG_PREFIX, BOOK_ASSET_BG_PREFIX, raw))
+                } else {
+                    // Drop device-specific paths that do not exist on this device.
+                    val existing = File(raw).takeIf { it.isFile }?.absolutePath
+                    preset.copy(bgImagePath = existing)
+                }
+            },
+        )
+
+        val keptLocalNames = HashSet<String>()
+        val restoredShelf = mutableListOf<Book>()
+        for (rawBook in data.shelf) {
+            if (rawBook.isLocal) {
+                if (!data.includeLocalBooks) continue
+                val fileName = localStore.localFileName(rawBook) ?: continue
+                val stream = openAsset(ZIP_ASSET_LOCAL_PREFIX + fileName)
+                if (stream != null) {
+                    val saved = runCatching { stream.use { localStore.writeRestoredFile(fileName, it) } }.getOrNull()
+                    if (saved == null) continue
+                    keptLocalNames.add(fileName)
+                } else if (localStore.fileFor(rawBook) != null) {
+                    keptLocalNames.add(fileName)
+                } else {
+                    continue
+                }
+            }
+            restoredShelf.add(
+                rawBook.copy(
+                    coverUrl = restoreAssetFile(coversDir, ZIP_ASSET_COVER_PREFIX, BOOK_ASSET_COVER_PREFIX, rawBook.coverUrl),
+                    customCoverUrl = restoreAssetFile(coversDir, ZIP_ASSET_COVER_PREFIX, BOOK_ASSET_COVER_PREFIX, rawBook.customCoverUrl),
+                ),
+            )
+        }
+
+        sourceStore.replaceAll(data.sources)
+        if (data.includeLocalBooks) {
+            localStore.clearAllMemory()
+            shelfStore.replaceAll(restoredShelf, preserveLocalBooks = false)
+            for ((bookUrl, chapters) in data.localTocs) {
+                if (restoredShelf.any { it.bookUrl == bookUrl }) {
+                    shelfStore.writeChapters(bookUrl, chapters)
+                }
+            }
+            localStore.pruneUnused(keptLocalNames)
+        } else {
+            shelfStore.replaceAll(restoredShelf, preserveLocalBooks = true)
+        }
+        subscriptions.replaceAll(data.rssFeeds, data.rssRecords)
+        readerSettingsStore.replace(restoredSettings)
+        replaceRules.replace(data.purification)
+        httpTtsStore.replaceAll(data.httpTts)
+        covers.saveScope(data.coverScope)
+        data.multiRole?.let { multiRoleStore.restoreBackup(it) }
+        reconcileTtsReferences()
     }
 
     private fun matchChapterIndex(

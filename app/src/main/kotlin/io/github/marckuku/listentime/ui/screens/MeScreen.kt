@@ -35,6 +35,7 @@ fun MeScreen(
     onLanguage: () -> Unit,
     onAppearance: () -> Unit,
     onDownloads: () -> Unit,
+    onAiSettings: () -> Unit = {},
     onListen: () -> Unit,
     onMusic: () -> Unit,
     onBook: () -> Unit = {},
@@ -44,7 +45,9 @@ fun MeScreen(
     bookSummary: String? = null,
     appearanceSummary: String? = null,
     downloadsSummary: String? = null,
+    aiSummary: String? = null,
     versionLabel: String? = null,
+    selectedSection: MeSettingSection? = null,
 ) {
     val state = viewModel?.accounts?.collectAsStateWithLifecycle()?.value ?: AccountsState.Ready(emptyList())
     val primary = (state as? AccountsState.Ready)?.accounts?.firstOrNull { it.primary }
@@ -75,18 +78,21 @@ fun MeScreen(
                     bookSummary = bookSummary,
                     appearanceSummary = appearanceSummary,
                     downloadsSummary = downloadsSummary,
+                    aiSummary = aiSummary,
                     versionEndLabel = versionLabel,
                     language = language,
                     preference = preference,
                     onPreference = onPreference,
                     onLanguage = onLanguage,
                     onDownloads = onDownloads,
+                    onAiSettings = onAiSettings,
                     onListen = onListen,
                     onMusic = onMusic,
                     onBook = onBook,
                     onAppearance = onAppearance,
                     onBackup = onBackup,
                     onAbout = onAbout,
+                    selectedSection = selectedSection,
                 )
             }
         }

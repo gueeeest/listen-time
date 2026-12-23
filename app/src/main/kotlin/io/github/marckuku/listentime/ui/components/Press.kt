@@ -28,10 +28,12 @@ fun Modifier.pressable(
     role: Role? = Role.Button,
     onClickLabel: String? = null,
     enabled: Boolean = true,
+    debounceMs: Long = 0L,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val animated = rememberAnimationsEnabled()
+    val guardedClick = if (debounceMs > 0L) rememberSingleClick(debounceMs, onClick) else onClick
     val scale by animateFloatAsState(
         targetValue = if (pressed && animated) PressedScale else 1f,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
@@ -49,7 +51,7 @@ fun Modifier.pressable(
             onClickLabel = onClickLabel,
             role = role,
             onLongClick = onLongClick,
-            onClick = onClick,
+            onClick = guardedClick,
         )
 }
 
@@ -61,9 +63,11 @@ fun Modifier.quietClickable(
     onClickLabel: String? = null,
     role: Role? = null,
     onLongClick: (() -> Unit)? = null,
+    debounceMs: Long = 0L,
     onClick: () -> Unit,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
+    val guardedClick = if (debounceMs > 0L) rememberSingleClick(debounceMs, onClick) else onClick
     if (onLongClick != null) {
         combinedClickable(
             interactionSource = interaction,
@@ -72,7 +76,7 @@ fun Modifier.quietClickable(
             onClickLabel = onClickLabel,
             role = role,
             onLongClick = onLongClick,
-            onClick = onClick,
+            onClick = guardedClick,
         )
     } else {
         clickable(
@@ -81,7 +85,7 @@ fun Modifier.quietClickable(
             enabled = enabled,
             onClickLabel = onClickLabel,
             role = role,
-            onClick = onClick,
+            onClick = guardedClick,
         )
     }
 }

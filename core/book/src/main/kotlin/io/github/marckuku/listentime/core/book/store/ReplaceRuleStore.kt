@@ -92,6 +92,12 @@ class ReplaceRuleStore(root: File) {
         mutable.value = next
     }
 
+    @Synchronized
+    fun replace(next: Purification) {
+        atomicWrite(file, BookJson.encodeToString(next))
+        mutable.value = next
+    }
+
     companion object {
         fun export(rules: List<ReplaceRule>) = BookJson.encodeToString(rules)
 

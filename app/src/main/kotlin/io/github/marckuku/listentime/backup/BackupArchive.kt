@@ -1,8 +1,12 @@
 package io.github.marckuku.listentime.backup
 
-import io.github.marckuku.listentime.settings.ContentModules
 import io.github.marckuku.listentime.core.account.AccountSnapshot
 import io.github.marckuku.listentime.core.account.AccountSnapshotCodec
+import io.github.marckuku.listentime.core.ai.AiConfig
+import io.github.marckuku.listentime.core.book.BookBackupData
+import io.github.marckuku.listentime.core.book.ZIP_ASSET_BG_PREFIX
+import io.github.marckuku.listentime.core.book.ZIP_ASSET_COVER_PREFIX
+import io.github.marckuku.listentime.core.book.ZIP_ASSET_LOCAL_PREFIX
 import io.github.marckuku.listentime.core.download.DownloadTask
 import io.github.marckuku.listentime.core.media.AlbumAudio
 import io.github.marckuku.listentime.core.media.BookmarkEntry
@@ -13,12 +17,20 @@ import io.github.marckuku.listentime.core.media.MusicQuality
 import io.github.marckuku.listentime.core.model.AlbumSkip
 import io.github.marckuku.listentime.core.model.ContentKind
 import io.github.marckuku.listentime.core.speech.AlbumGlossary
+import io.github.marckuku.listentime.music.AggregateSearchSource
 import io.github.marckuku.listentime.settings.AppearanceState
+import io.github.marckuku.listentime.settings.ContentModules
 import io.github.marckuku.listentime.settings.ContentPreference
+import io.github.marckuku.listentime.settings.MusicBrowsePrefsSnapshot
 import io.github.marckuku.listentime.settings.ThemeMode
-import java.io.ByteArrayInputStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -35,7 +47,6 @@ import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -68,6 +79,16 @@ data class BackupPreview(
     val includeLogins: Boolean,
     val downloadRoot: String?,
     val remapsDownloadFolder: Boolean,
+    val hasPluginsSection: Boolean = false,
+    val pluginCount: Int = 0,
+    val pluginSubscriptionCount: Int = 0,
+    val hasBooksSection: Boolean = false,
+    val bookCount: Int = 0,
+    val bookSourceCount: Int = 0,
+    val bookRssCount: Int = 0,
+    val bookReplaceRuleCount: Int = 0,
+    val bookHttpTtsCount: Int = 0,
+    val localBookCount: Int = 0,
 )
 
 /** Settings portion stored in `setting.json`. Never carries credentials or tokens. */
@@ -83,6 +104,14 @@ data class BackupSettingsPayload(
     val albumAudio: Map<String, AlbumAudio>?,
     val glossaries: List<AlbumGlossary>?,
     val autoTranscribe: Boolean? = null,
+    val musicBrowsePrefs: MusicBrowsePrefsSnapshot? = null,
+    val aiConfig: AiConfig? = null,
+)
+
+/** File streamed into a ZIP archive at [entryPath]. */
+data class BackupStreamFile(
+    val entryPath: String,
+    val file: File,
 )
 
 /** Validated, immutable backup payload ready to be applied after the user confirms the preview. */
@@ -94,29 +123,48 @@ class BackupDraft internal constructor(
     internal val musicLibrary: JsonObject?,
     internal val downloads: List<DownloadTask>?,
     internal val accounts: AccountSnapshot?,
-)
+    internal val pluginsIndexJson: String?,
+    internal val pluginScripts: Map<String, ByteArray>,
+    internal val books: BookBackupData?,
+    internal val archiveFile: File?,
+) {
+    fun cleanup() {
+        archiveFile?.let { runCatching { it.delete() } }
+    }
+}
 
 /**
- * Pure ZIP archive codec for Listen Time backups (`meta.json`, `setting.json`, `library.json`, and optional `account.json`).
+ * Streaming ZIP archive codec for Listen Time backups (`formatVersion = 2`, backward-compatible with `formatVersion = 1`).
+ *
+ * Members:
+ * - `meta.json`, `setting.json`, `library.json`, `plugins.json`, `books.json`, optional `account.json`
+ * - `plugins/<safe-name>` (installed music plugin scripts)
+ * - `assets/backgrounds/<safe-name>`, `assets/covers/<safe-name>`, optional `assets/local/<safe-name>`
  *
  * Security guarantees:
- * - Strictly allow-lists the four known member names (blocks Zip Slip and unexpected files).
- * - Bounds both compressed input and total inflated bytes to [MaxArchiveBytes] (64 MiB).
+ * - Strictly allow-lists fixed member names and flat prefixed paths (blocks Zip Slip and unexpected files).
+ * - Bounds JSON + plugin scripts to [MaxJsonBytes] (64 MiB) and total compressed/inflated bytes to [MaxArchiveBytes] (512 MiB).
  * - Omits `account.json` completely unless logins are explicitly requested by the user.
  * - Validates `account.json` via [AccountSnapshotCodec] during preview so corrupt files never touch live state.
  */
 object BackupArchive {
-    const val MaxArchiveBytes = 64 * 1024 * 1024
+    const val MaxJsonBytes = 64L * 1024L * 1024L
+    const val MaxArchiveBytes = 512L * 1024L * 1024L
     private const val ArchiveType = "listen_time_backup"
-    private const val FormatVersion = 1
+    private const val FormatVersion = 2
     private const val MetaFile = "meta.json"
     private const val SettingFile = "setting.json"
     private const val LibraryFile = "library.json"
+    private const val PluginsFile = "plugins.json"
+    private const val BooksFile = "books.json"
     private const val AccountFile = "account.json"
-    private val AllowedMembers = setOf(MetaFile, SettingFile, LibraryFile, AccountFile)
+    private const val PluginsPrefix = "plugins/"
+    private val AllowedJsonMembers = setOf(MetaFile, SettingFile, LibraryFile, PluginsFile, BooksFile, AccountFile)
+    private val AllowedAssetPrefixes = listOf(ZIP_ASSET_BG_PREFIX, ZIP_ASSET_COVER_PREFIX, ZIP_ASSET_LOCAL_PREFIX)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    fun encode(
+    fun encodeToStream(
+        output: OutputStream,
         versionName: String,
         exportTimeIso: String,
         downloadRoot: String,
@@ -126,13 +174,34 @@ object BackupArchive {
         musicLibrary: JsonObject,
         downloads: JsonArray,
         accounts: AccountSnapshot?,
-    ): ByteArray {
-        val entries = LinkedHashMap<String, ByteArray>()
-        entries[SettingFile] = encodeSettings(settings).toString().toByteArray(Charsets.UTF_8)
-        entries[LibraryFile] = encodeLibrary(listens, bookmarks, musicLibrary, downloads).toString().toByteArray(Charsets.UTF_8)
-        if (accounts != null) {
-            entries[AccountFile] = AccountSnapshotCodec.encode(accounts)
+        pluginsIndexJson: String? = null,
+        pluginFiles: List<BackupStreamFile> = emptyList(),
+        booksJson: String? = null,
+        bookAssets: List<BackupStreamFile> = emptyList(),
+    ) {
+        val memoryEntries = LinkedHashMap<String, ByteArray>()
+        memoryEntries[SettingFile] = encodeSettings(settings).toString().toByteArray(Charsets.UTF_8)
+        memoryEntries[LibraryFile] = encodeLibrary(listens, bookmarks, musicLibrary, downloads).toString().toByteArray(Charsets.UTF_8)
+        if (pluginsIndexJson != null) {
+            memoryEntries[PluginsFile] = pluginsIndexJson.toByteArray(Charsets.UTF_8)
         }
+        if (booksJson != null) {
+            memoryEntries[BooksFile] = booksJson.toByteArray(Charsets.UTF_8)
+        }
+        if (accounts != null) {
+            memoryEntries[AccountFile] = AccountSnapshotCodec.encode(accounts)
+        }
+
+        val streamEntries = LinkedHashMap<String, File>()
+        for (entry in pluginFiles + bookAssets) {
+            if (!isAllowedEntryName(entry.entryPath) || entry.entryPath in memoryEntries) {
+                throw BackupException(BackupError.WriteFailed)
+            }
+            if (entry.file.isFile) {
+                streamEntries[entry.entryPath] = entry.file
+            }
+        }
+
         val meta = buildJsonObject {
             put("type", ArchiveType)
             put("formatVersion", FormatVersion)
@@ -140,72 +209,187 @@ object BackupArchive {
             put("versionName", versionName)
             put("exportTime", exportTimeIso)
             put("downloadRoot", downloadRoot)
-            putJsonArray("files") { entries.keys.forEach { add(JsonPrimitive(it)) } }
+            putJsonArray("files") {
+                memoryEntries.keys.forEach { add(JsonPrimitive(it)) }
+                streamEntries.keys.forEach { add(JsonPrimitive(it)) }
+            }
         }
-        val ordered = LinkedHashMap<String, ByteArray>(entries.size + 1)
-        ordered[MetaFile] = meta.toString().toByteArray(Charsets.UTF_8)
-        ordered.putAll(entries)
+        val metaBytes = meta.toString().toByteArray(Charsets.UTF_8)
 
-        var totalRaw = 0L
-        for (data in ordered.values) {
-            totalRaw += data.size
-            if (totalRaw > MaxArchiveBytes) throw BackupException(BackupError.TooLarge)
+        var jsonTotal = metaBytes.size.toLong() + memoryEntries.values.sumOf { it.size.toLong() }
+        var totalRaw = jsonTotal
+        for ((entryPath, file) in streamEntries) {
+            val len = file.length()
+            if (entryPath.startsWith(PluginsPrefix)) jsonTotal += len
+            totalRaw += len
+            if (jsonTotal > MaxJsonBytes || totalRaw > MaxArchiveBytes) {
+                throw BackupException(BackupError.TooLarge)
+            }
         }
 
-        val out = ByteArrayOutputStream()
-        ZipOutputStream(out).use { zip ->
-            for ((name, bytes) in ordered) {
+        val buffer = ByteArray(64 * 1024)
+        ZipOutputStream(BufferedOutputStream(output, 64 * 1024)).use { zip ->
+            zip.putNextEntry(ZipEntry(MetaFile))
+            zip.write(metaBytes)
+            zip.closeEntry()
+
+            for ((name, bytes) in memoryEntries) {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(bytes)
                 zip.closeEntry()
             }
+
+            for ((name, file) in streamEntries) {
+                zip.putNextEntry(ZipEntry(name))
+                BufferedInputStream(FileInputStream(file), 64 * 1024).use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        zip.write(buffer, 0, read)
+                    }
+                }
+                zip.closeEntry()
+            }
         }
-        val zipped = out.toByteArray()
-        if (zipped.size > MaxArchiveBytes) throw BackupException(BackupError.TooLarge)
-        return zipped
     }
 
-    fun readBounded(input: InputStream): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-            val read = input.read(buffer)
-            if (read <= 0) break
-            total += read
-            if (total > MaxArchiveBytes) throw BackupException(BackupError.TooLarge)
-            out.write(buffer, 0, read)
+    /** Copies an archive stream to [target] on disk while enforcing [MaxArchiveBytes]. */
+    fun copyBoundedToFile(input: InputStream, target: File) {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        try {
+            BufferedOutputStream(FileOutputStream(target), 64 * 1024).use { out ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MaxArchiveBytes) throw BackupException(BackupError.TooLarge)
+                    out.write(buffer, 0, read)
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { target.delete() }
+            throw t
         }
-        return out.toByteArray()
     }
 
-    fun inspect(
-        zipBytes: ByteArray,
+    fun inspectFile(
+        archiveFile: File,
         currentDownloadRoot: String,
         decodeDownloads: (JsonArray) -> List<DownloadTask>,
     ): BackupDraft {
-        if (zipBytes.isEmpty()) throw BackupException(BackupError.InvalidArchive)
-        if (zipBytes.size > MaxArchiveBytes) throw BackupException(BackupError.TooLarge)
+        if (!archiveFile.isFile || archiveFile.length() <= 0L) throw BackupException(BackupError.InvalidArchive)
+        if (archiveFile.length() > MaxArchiveBytes) throw BackupException(BackupError.TooLarge)
 
-        val members = readZipMembers(zipBytes)
-        val metaBytes = members[MetaFile] ?: throw BackupException(BackupError.InvalidArchive)
+        val jsonMembers = LinkedHashMap<String, ByteArray>()
+        val pluginScripts = LinkedHashMap<String, ByteArray>()
+        val seenEntries = HashSet<String>()
+        var jsonInflated = 0L
+        var totalInflated = 0L
+        val buffer = ByteArray(64 * 1024)
+
+        try {
+            ZipInputStream(BufferedInputStream(FileInputStream(archiveFile), 64 * 1024)).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val name = entry.name
+                    if (entry.isDirectory || !isAllowedEntryName(name) || !seenEntries.add(name)) {
+                        throw BackupException(BackupError.InvalidArchive)
+                    }
+                    when {
+                        name in AllowedJsonMembers -> {
+                            val out = ByteArrayOutputStream()
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read <= 0) break
+                                jsonInflated += read
+                                totalInflated += read
+                                if (jsonInflated > MaxJsonBytes || totalInflated > MaxArchiveBytes) {
+                                    throw BackupException(BackupError.TooLarge)
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                            jsonMembers[name] = out.toByteArray()
+                        }
+                        name.startsWith(PluginsPrefix) -> {
+                            val scriptName = name.removePrefix(PluginsPrefix)
+                            val out = ByteArrayOutputStream()
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read <= 0) break
+                                jsonInflated += read
+                                totalInflated += read
+                                if (jsonInflated > MaxJsonBytes || totalInflated > MaxArchiveBytes) {
+                                    throw BackupException(BackupError.TooLarge)
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                            pluginScripts[scriptName] = out.toByteArray()
+                        }
+                        else -> {
+                            // Stream binary assets (local books, covers, backgrounds) through size validation without buffering in RAM.
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read <= 0) break
+                                totalInflated += read
+                                if (totalInflated > MaxArchiveBytes) throw BackupException(BackupError.TooLarge)
+                            }
+                        }
+                    }
+                    zip.closeEntry()
+                }
+            }
+        } catch (known: BackupException) {
+            throw known
+        } catch (error: Exception) {
+            throw BackupException(BackupError.InvalidArchive, error)
+        }
+
+        if (seenEntries.isEmpty()) throw BackupException(BackupError.InvalidArchive)
+
+        val metaBytes = jsonMembers[MetaFile] ?: throw BackupException(BackupError.InvalidArchive)
         val meta = parseObject(metaBytes)
         if (meta.str("type") != ArchiveType) throw BackupException(BackupError.InvalidArchive)
         val version = meta.int("formatVersion") ?: throw BackupException(BackupError.InvalidArchive)
-        if (version != FormatVersion) throw BackupException(BackupError.UnsupportedVersion)
+        if (version !in 1..FormatVersion) throw BackupException(BackupError.UnsupportedVersion)
 
         val exportTime = meta.str("exportTime").orEmpty()
         val versionName = meta.str("versionName").orEmpty()
         val downloadRoot = meta.str("downloadRoot")?.takeIf { it.isNotBlank() }
 
-        val settings = members[SettingFile]?.let { decodeSettings(parseObject(it)) }
-        val libraryRoot = members[LibraryFile]?.let(::parseObject)
+        val settings = jsonMembers[SettingFile]?.let { decodeSettings(parseObject(it)) }
+        val libraryRoot = jsonMembers[LibraryFile]?.let(::parseObject)
         val listens = libraryRoot?.get("listens")?.let { decodeListens(it as? JsonArray ?: throw BackupException(BackupError.InvalidArchive)) }
         val bookmarks = libraryRoot?.get("bookmarks")?.let { decodeBookmarks(it as? JsonArray ?: throw BackupException(BackupError.InvalidArchive)) }
         val musicLibrary = libraryRoot?.get("music")?.let { it as? JsonObject ?: throw BackupException(BackupError.InvalidArchive) }
         val downloads = libraryRoot?.get("downloads")?.let { decodeDownloads(it as? JsonArray ?: throw BackupException(BackupError.InvalidArchive)) }
 
-        val accounts = members[AccountFile]?.let { bytes ->
+        val pluginsIndexJson = jsonMembers[PluginsFile]?.let { bytes ->
+            try {
+                bytes.decodeToString(throwOnInvalidSequence = true)
+            } catch (error: Exception) {
+                throw BackupException(BackupError.InvalidArchive, error)
+            }
+        }
+        val pluginsRoot = pluginsIndexJson?.let { raw ->
+            try {
+                Json.parseToJsonElement(raw).jsonObject
+            } catch (error: Exception) {
+                throw BackupException(BackupError.InvalidArchive, error)
+            }
+        }
+        val pluginCount = (pluginsRoot?.get("plugins") as? JsonArray)?.size ?: 0
+        val pluginSubCount = (pluginsRoot?.get("subscriptions") as? JsonArray)?.size ?: 0
+
+        val booksData = jsonMembers[BooksFile]?.let { bytes ->
+            try {
+                BookBackupData.decode(bytes.decodeToString(throwOnInvalidSequence = true))
+            } catch (error: Exception) {
+                throw BackupException(BackupError.InvalidArchive, error)
+            }
+        }
+
+        val accounts = jsonMembers[AccountFile]?.let { bytes ->
             try {
                 AccountSnapshotCodec.decode(bytes)
             } catch (error: Exception) {
@@ -235,42 +419,51 @@ object BackupArchive {
             includeLogins = accounts != null,
             downloadRoot = downloadRoot,
             remapsDownloadFolder = remaps,
+            hasPluginsSection = pluginsRoot != null,
+            pluginCount = pluginCount,
+            pluginSubscriptionCount = pluginSubCount,
+            hasBooksSection = booksData != null,
+            bookCount = booksData?.shelf?.size ?: 0,
+            bookSourceCount = booksData?.sources?.size ?: 0,
+            bookRssCount = booksData?.rssFeeds?.size ?: 0,
+            bookReplaceRuleCount = booksData?.purification?.rules?.size ?: 0,
+            bookHttpTtsCount = booksData?.httpTts?.size ?: 0,
+            localBookCount = booksData?.localBookCount ?: 0,
         )
-        return BackupDraft(preview, settings, listens, bookmarks, musicLibrary, downloads, accounts)
+        return BackupDraft(
+            preview = preview,
+            settings = settings,
+            listens = listens,
+            bookmarks = bookmarks,
+            musicLibrary = musicLibrary,
+            downloads = downloads,
+            accounts = accounts,
+            pluginsIndexJson = pluginsIndexJson,
+            pluginScripts = pluginScripts,
+            books = booksData,
+            archiveFile = archiveFile,
+        )
     }
 
-    private fun readZipMembers(zipBytes: ByteArray): Map<String, ByteArray> {
-        val result = LinkedHashMap<String, ByteArray>()
-        var totalInflated = 0L
-        val buffer = ByteArray(16 * 1024)
-        try {
-            ZipInputStream(ByteArrayInputStream(zipBytes)).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    val name = entry.name
-                    if (entry.isDirectory || name !in AllowedMembers || name in result) {
-                        throw BackupException(BackupError.InvalidArchive)
-                    }
-                    val out = ByteArrayOutputStream()
-                    while (true) {
-                        val read = zip.read(buffer)
-                        if (read <= 0) break
-                        totalInflated += read
-                        if (totalInflated > MaxArchiveBytes) throw BackupException(BackupError.TooLarge)
-                        out.write(buffer, 0, read)
-                    }
-                    result[name] = out.toByteArray()
-                    zip.closeEntry()
-                }
-            }
-        } catch (known: BackupException) {
-            throw known
-        } catch (error: Exception) {
-            throw BackupException(BackupError.InvalidArchive, error)
+    private fun isAllowedEntryName(name: String): Boolean {
+        if (name in AllowedJsonMembers) return true
+        if (name.startsWith(PluginsPrefix)) {
+            return isSafeFlatFileName(name.removePrefix(PluginsPrefix))
         }
-        if (result.isEmpty()) throw BackupException(BackupError.InvalidArchive)
-        return result
+        for (prefix in AllowedAssetPrefixes) {
+            if (name.startsWith(prefix)) {
+                return isSafeFlatFileName(name.removePrefix(prefix))
+            }
+        }
+        return false
     }
+
+    private fun isSafeFlatFileName(name: String): Boolean =
+        name.isNotBlank() &&
+            !name.startsWith(".") &&
+            '/' !in name &&
+            '\\' !in name &&
+            ".." !in name
 
     private fun parseObject(bytes: ByteArray): JsonObject = try {
         Json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)).jsonObject
@@ -299,6 +492,19 @@ object BackupArchive {
                 s.musicDownloadQuality?.let { put("download", it.key) }
             }
         }
+        s.musicBrowsePrefs?.let { prefs ->
+            putJsonObject("musicBrowsePrefs") {
+                if (prefs.source != null) put("source", prefs.source) else put("source", JsonNull)
+                put("searchSource", prefs.searchSource)
+                if (prefs.aggregateScope != null) {
+                    putJsonArray("aggregateScope") {
+                        prefs.aggregateScope.forEach { add(JsonPrimitive(it)) }
+                    }
+                } else {
+                    put("aggregateScope", JsonNull)
+                }
+            }
+        }
         s.episodeCacheLimit?.let { put("episodeCacheLimit", it) }
         s.musicCacheLimit?.let { put("musicCacheLimit", it) }
         s.albumSkips?.let { skips ->
@@ -325,6 +531,7 @@ object BackupArchive {
             put("glossaries", json.encodeToJsonElement(ListSerializer(AlbumGlossary.serializer()), list))
         }
         s.autoTranscribe?.let { put("autoTranscribe", it) }
+        s.aiConfig?.let { put("aiConfig", json.encodeToJsonElement(AiConfig.serializer(), it)) }
     }
 
     private fun decodeSettings(root: JsonObject): BackupSettingsPayload {
@@ -344,6 +551,19 @@ object BackupArchive {
         val mq = root["musicQuality"] as? JsonObject
         val playQ = mq?.str("play")?.let(MusicQuality::fromKey)
         val dlQ = mq?.str("download")?.let(MusicQuality::fromKey)
+        val musicBrowsePrefs = (root["musicBrowsePrefs"] as? JsonObject)?.let { obj ->
+            val scopeEl = obj["aggregateScope"]
+            val scope = if (scopeEl is JsonArray) {
+                scopeEl.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+            } else {
+                null
+            }
+            MusicBrowsePrefsSnapshot(
+                source = obj.str("source"),
+                searchSource = obj.str("searchSource") ?: AggregateSearchSource,
+                aggregateScope = scope,
+            )
+        }
         val epLimit = root.long("episodeCacheLimit")?.takeIf { it >= 0L }
         val musicLimit = root.long("musicCacheLimit")?.takeIf { it >= 0L }
         val skips = (root["albumSkips"] as? JsonObject)?.entries?.mapNotNull { (id, el) ->
@@ -377,6 +597,10 @@ object BackupArchive {
             albumAudio = audio,
             glossaries = glossaries,
             autoTranscribe = root.bool("autoTranscribe"),
+            musicBrowsePrefs = musicBrowsePrefs,
+            aiConfig = (root["aiConfig"] as? JsonObject)?.let { obj ->
+                runCatching { json.decodeFromJsonElement(AiConfig.serializer(), obj) }.getOrNull()
+            },
         )
     }
 

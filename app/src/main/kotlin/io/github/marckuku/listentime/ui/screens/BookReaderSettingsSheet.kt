@@ -84,6 +84,7 @@ import io.github.marckuku.listentime.core.book.model.PageAnimMode
 import io.github.marckuku.listentime.core.book.model.ReaderFontWeight
 import io.github.marckuku.listentime.core.book.model.ReaderSettings
 import io.github.marckuku.listentime.core.book.model.ReaderThemePreset
+import io.github.marckuku.listentime.core.book.model.ReaderTwoPageMode
 import io.github.marckuku.listentime.core.book.store.ReaderSettingsStore
 import io.github.marckuku.listentime.ui.components.LocalAppSnackbar
 import io.github.marckuku.listentime.ui.components.SettlingPager
@@ -667,6 +668,26 @@ private fun ReaderLayoutTab(
             label = stringResource(R.string.book_reader_title_center),
             checked = settings.titleCenter,
             onCheckedChange = { checked -> onUpdate { it.copy(titleCenter = checked) } },
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            stringResource(R.string.book_layout_two_page),
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(vertical = 6.dp),
+        )
+        ReaderChoices(
+            options = ReaderTwoPageMode.entries,
+            selected = settings.twoPageMode,
+            label = { mode ->
+                stringResource(
+                    when (mode) {
+                        ReaderTwoPageMode.Auto -> R.string.book_layout_two_page_auto
+                        ReaderTwoPageMode.Single -> R.string.book_layout_two_page_single
+                        ReaderTwoPageMode.Always -> R.string.book_layout_two_page_dual
+                    },
+                )
+            },
+            onSelect = { mode -> onUpdate { it.copy(twoPageMode = mode) } },
         )
     }
 

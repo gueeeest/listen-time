@@ -138,6 +138,58 @@ class LocalBookStore(private val rootDir: File) {
         chapterMemory.entries.removeIf { it.key.startsWith(prefix) }
     }
 
+    fun clearAllMemory() = synchronized(memLock) {
+        chapterMemory.clear()
+        fileCache.clear()
+    }
+
+    fun localFileName(book: Book): String? {
+        if (!book.isLocal) return null
+        val storedName = book.getVariable(Book.VAR_LOCAL_FILE).takeIf { it.isNotBlank() }
+            ?: book.bookUrl.removePrefix("local://").takeIf { it.isNotBlank() }
+            ?: return null
+        val safeName = storedName.substringAfterLast('/').substringAfterLast('\\')
+        return safeName.takeIf { it.isNotBlank() && ".." !in it && !it.startsWith(".") }
+    }
+
+    fun writeRestoredFile(fileName: String, input: InputStream): File? {
+        if (fileName.isBlank() || '/' in fileName || '\\' in fileName || ".." in fileName || fileName.startsWith(".")) {
+            return null
+        }
+        localDir.mkdirs()
+        val target = File(localDir, fileName)
+        val tmp = File(localDir, "$fileName.tmp")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            fileCache[target.name] = target
+            return target
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
+    }
+
+    fun pruneUnused(keepFileNames: Set<String>) {
+        localDir.listFiles().orEmpty().forEach { f ->
+            if (f.isFile && f.name !in keepFileNames) {
+                f.delete()
+                fileCache.remove(f.name)
+            }
+        }
+    }
+
     fun deleteLocalAssets(book: Book, remainingBooks: List<Book>) {
         if (!book.isLocal) return
         clearMemory(book.bookUrl)

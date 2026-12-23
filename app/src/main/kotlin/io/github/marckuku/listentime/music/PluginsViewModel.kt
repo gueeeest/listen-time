@@ -1,6 +1,5 @@
 package io.github.marckuku.listentime.music
 
-import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -26,9 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,39 +70,22 @@ class PluginsViewModel(private val app: XmApplication, private val manager: Plug
     private val mutableEvents = Channel<PluginEvent>(Channel.BUFFERED)
     val events: Flow<PluginEvent> = mutableEvents.receiveAsFlow()
 
-    private val preferences = app.getSharedPreferences("music", Context.MODE_PRIVATE)
-    private val mutableSource = MutableStateFlow(preferences.getString(SourceKey, null))
+    private val browsePrefs = app.musicBrowsePrefs
 
     /** The plugin 推荐 and 榜单 were last shown from (decoupled from search). */
-    val source: StateFlow<String?> = mutableSource.asStateFlow()
-
-    private val mutableSearchSource = MutableStateFlow(preferences.getString(SearchSourceKey, AggregateSearchSource) ?: AggregateSearchSource)
+    val source: StateFlow<String?> = browsePrefs.source
 
     /** The source chosen in 音乐搜索: [AggregateSearchSource] or a single plugin's `platform`. */
-    val searchSource: StateFlow<String> = mutableSearchSource.asStateFlow()
-
-    private val mutableAggregateScope = MutableStateFlow<Set<String>?>(
-        if (preferences.contains(AggregateScopeKey)) preferences.getStringSet(AggregateScopeKey, emptySet())?.toSet() else null,
-    )
+    val searchSource: StateFlow<String> = browsePrefs.searchSource
 
     /** Explicitly chosen platforms for aggregate search; null means auto-selecting the first enabled searchable sources. */
-    val aggregateScope: StateFlow<Set<String>?> = mutableAggregateScope.asStateFlow()
+    val aggregateScope: StateFlow<Set<String>?> = browsePrefs.aggregateScope
 
-    fun selectSource(platform: String) {
-        mutableSource.value = platform
-        preferences.edit().putString(SourceKey, platform).apply()
-    }
+    fun selectSource(platform: String) = browsePrefs.selectSource(platform)
 
-    fun selectSearchSource(sourceKey: String) {
-        mutableSearchSource.value = sourceKey
-        preferences.edit().putString(SearchSourceKey, sourceKey).apply()
-    }
+    fun selectSearchSource(sourceKey: String) = browsePrefs.selectSearchSource(sourceKey)
 
-    fun setAggregateScope(platforms: Set<String>) {
-        val copy = platforms.toSet()
-        mutableAggregateScope.value = copy
-        preferences.edit().putStringSet(AggregateScopeKey, HashSet(copy)).apply()
-    }
+    fun setAggregateScope(platforms: Set<String>) = browsePrefs.setAggregateScope(platforms)
 
     fun installFiles(uris: List<Uri>) = work(update = false) { progress ->
         val files = withContext(Dispatchers.IO) {
@@ -214,10 +194,6 @@ class PluginsViewModel(private val app: XmApplication, private val manager: Plug
     } ?: uri.lastPathSegment.orEmpty()
 
     companion object {
-        private const val SourceKey = "source"
-        private const val SearchSourceKey = "search_source"
-        private const val AggregateScopeKey = "aggregate_scope"
-
         fun factory(app: XmApplication) = viewModelFactory { initializer { PluginsViewModel(app, app.plugins) } }
     }
 }

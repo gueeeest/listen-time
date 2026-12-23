@@ -88,6 +88,8 @@ internal fun BookSettingsPage(
     val sources by bookManager.sources.collectAsStateWithLifecycle()
     val httpTtsSources by bookManager.httpTtsSources.collectAsStateWithLifecycle()
     val settings by bookManager.readerSettings.collectAsStateWithLifecycle()
+    val aiConfig = bookManager.aiSettings?.config?.collectAsStateWithLifecycle()?.value
+    val voicePool by bookManager.multiRoleStore.voicePool.collectAsStateWithLifecycle()
     val purification by bookManager.replaceRules.state.collectAsStateWithLifecycle()
     var showPurification by rememberSaveable { mutableStateOf(false) }
     if (showPurification) PurificationSheet(bookManager) { showPurification = false }
@@ -140,14 +142,20 @@ internal fun BookSettingsPage(
                     )
                 }
                 item { shape ->
-                    val activeHttpTts = httpTtsSources.firstOrNull { it.id == settings.ttsHttpSourceId }
-                        ?: httpTtsSources.firstOrNull()
-                    val ttsSummary = if (settings.ttsEngineType == TtsEngineType.Http && activeHttpTts != null) {
-                        val spk = activeHttpTts.activeSpeaker()
-                        val displayName = if (spk != null) "${activeHttpTts.name} · ${spk.speakerName}" else activeHttpTts.name
-                        stringResource(R.string.book_tts_summary_http, displayName, settings.ttsSpeechRate)
-                    } else {
-                        stringResource(R.string.book_tts_summary_system, settings.ttsSpeechRate)
+                    val multiRoleActive = aiConfig?.isConfigured == true && aiConfig.multiRoleEnabled
+                    val activeHttpTts = settings.ttsHttpSourceId?.let { id -> httpTtsSources.firstOrNull { it.id == id } }
+                    val ttsSummary = when {
+                        multiRoleActive -> stringResource(
+                            R.string.book_tts_summary_multi_role,
+                            voicePoolSummaryText(voicePool),
+                            settings.ttsSpeechRate,
+                        )
+                        settings.ttsEngineType == TtsEngineType.Http && activeHttpTts != null -> {
+                            val spk = activeHttpTts.activeSpeaker()
+                            val displayName = if (spk != null) "${activeHttpTts.name} · ${spk.speakerName}" else activeHttpTts.name
+                            stringResource(R.string.book_tts_summary_http, displayName, settings.ttsSpeechRate)
+                        }
+                        else -> stringResource(R.string.book_tts_summary_system, settings.ttsSpeechRate)
                     }
                     SplicedSettingsRow(
                         shape = shape,

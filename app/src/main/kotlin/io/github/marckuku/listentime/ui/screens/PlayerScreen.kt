@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -128,6 +129,8 @@ import io.github.marckuku.listentime.ui.components.PlayerGlassDock
 import io.github.marckuku.listentime.ui.components.PlayerGlassIconButton
 import io.github.marckuku.listentime.ui.components.PlayerMetaHeader
 import io.github.marckuku.listentime.ui.components.PlayerQuietAction
+import io.github.marckuku.listentime.ui.components.DualStagePlayerContainer
+import io.github.marckuku.listentime.ui.components.DualStagePlayerTopBar
 import io.github.marckuku.listentime.ui.components.PlayerStageLayout
 import io.github.marckuku.listentime.ui.components.SettingsTone
 import io.github.marckuku.listentime.ui.components.SettingsToneBadge
@@ -178,12 +181,19 @@ internal fun PlayerSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
     fun closeThen(next: () -> Unit = {}) {
+        if (closing) return
+        closing = true
         scope.launch {
-            sheet.hide()
-            if (!sheet.isVisible) {
-                onDismiss()
-                next()
+            try {
+                sheet.hide()
+                if (!sheet.isVisible) {
+                    onDismiss()
+                    next()
+                }
+            } finally {
+                if (sheet.isVisible) closing = false
             }
         }
     }
@@ -219,6 +229,7 @@ internal fun PlayerSheet(
         var showTranscriptSettings by remember(episode?.album?.id, episode?.track?.id) { mutableStateOf(false) }
         var hasOfficialTranscript by remember(episode?.track?.id) { mutableStateOf(false) }
         var preferGeneratedTranscript by remember(episode?.track?.id) { mutableStateOf(false) }
+    var preferRefinedTranscript by remember(episode?.track?.id) { mutableStateOf(true) }
         fun startEpisodeTranscription(target: PlaybackSelection, resetExisting: Boolean = false) {
             transcriptCoordinator?.startManual(
                 albumId = target.album.id,
@@ -251,14 +262,23 @@ internal fun PlayerSheet(
         // 播放, 文稿 and 评论 are three pages a finger can swipe between; the headings follow the swipe.
         val pager = rememberPagerState(initialPage = initialPage.ordinal) { PlayerPage.entries.size }
         val currentPagerPage = PlayerPage.entries[pager.currentPage]
-        LaunchedEffect(currentPagerPage) { onPageChange(currentPagerPage) }
-        LaunchedEffect(currentPagerPage, episode?.track?.id, transcriptCoordinator) {
-            transcriptCoordinator?.setTranscriptPageVisible(episode != null && currentPagerPage == PlayerPage.Transcript)
+        var dualCompanionTab by rememberSaveable {
+            mutableStateOf(if (initialPage == PlayerPage.Comments) PlayerPage.Comments else PlayerPage.Transcript)
         }
+        var showDualCompanion by rememberSaveable { mutableStateOf(true) }
+        LaunchedEffect(currentPagerPage) { onPageChange(currentPagerPage) }
         DisposableEffect(transcriptCoordinator) {
             onDispose { transcriptCoordinator?.setTranscriptPageVisible(false) }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            val isDualStage = maxWidth >= 840.dp && maxHeight >= 480.dp
+            val transcriptVisible = episode != null && (
+                if (isDualStage) showDualCompanion && dualCompanionTab == PlayerPage.Transcript
+                else currentPagerPage == PlayerPage.Transcript
+            )
+            LaunchedEffect(transcriptVisible, episode?.track?.id, transcriptCoordinator) {
+                transcriptCoordinator?.setTranscriptPageVisible(transcriptVisible)
+            }
             if (episode?.coverUrl != null) {
                 DetailArtworkBackdrop(
                     episode.coverUrl, Modifier.fillMaxWidth().height((maxHeight * 0.68f).coerceAtMost(540.dp)),
@@ -268,102 +288,189 @@ internal fun PlayerSheet(
             // player's padding relative to the window so the controls travel with the artwork.
             Column(Modifier.fillMaxSize().padding(WindowInsets.safeDrawing.asPaddingValues())) {
                 val currentPage = PlayerPage.entries[pager.currentPage]
-                PlayerTopBar(
-                    hasEpisode = episode != null,
-                    onMinimize = { closeThen() },
-                    page = currentPage,
-                    onPage = { target -> scope.launch { pager.animateScrollToPage(target.ordinal) } },
-                    trailing = if (episode != null && currentPage == PlayerPage.Transcript && speech != null) {
-                        {
-                            TopGlassIconButton(
-                                icon = XmIcons.Outlined.Tune,
-                                contentDescription = stringResource(R.string.player_transcript_settings),
-                                onClick = { showTranscriptSettings = true },
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                )
+                if (isDualStage && episode != null) {
+                    DualStagePlayerTopBar(
+                        onMinimize = { closeThen() },
+                        showCompanion = showDualCompanion,
+                        onToggleCompanion = { showDualCompanion = !showDualCompanion },
+                    )
+                } else {
+                    PlayerTopBar(
+                        hasEpisode = episode != null,
+                        onMinimize = { closeThen() },
+                        page = currentPage,
+                        onPage = { target -> scope.launch { pager.animateScrollToPage(target.ordinal) } },
+                        trailing = if (episode != null && currentPage == PlayerPage.Transcript && speech != null) {
+                            {
+                                TopGlassIconButton(
+                                    icon = XmIcons.Outlined.Tune,
+                                    contentDescription = stringResource(R.string.player_transcript_settings),
+                                    onClick = { showTranscriptSettings = true },
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                }
                 if (episode == null) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(stringResource(R.string.mini_player_idle), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                    SettlingPager(pager, Modifier.weight(1f).fillMaxWidth()) { index ->
-                        when (PlayerPage.entries[index]) {
-                            PlayerPage.Transcript -> PlayerPageFrame {
-                                if (transcript != null) {
-                                    TranscriptPanel(
+                    val renderTranscript: @Composable () -> Unit = {
+                        if (transcript != null) {
+                            TranscriptPanel(
+                                albumId = episode.album.id,
+                                albumTitle = episode.album.title.ifBlank { episode.track.albumTitle },
+                                trackId = episode.track.id,
+                                positionMs = state.positionMs,
+                                isPlaying = state.wantsToPlay && state.phase != PlaybackPhase.Ended,
+                                transcript = transcript,
+                                speech = speech,
+                                preferGenerated = preferGeneratedTranscript,
+                                preferRefined = preferRefinedTranscript,
+                                onPreferRefined = { preferRefinedTranscript = it },
+                                fetchOfficial = { id, force ->
+                                    transcriptCoordinator?.officialManuscript(id, forceRefresh = force)
+                                        ?: transcript.manuscript(id)
+                                },
+                                onOfficialLoaded = { hasOfficialTranscript = it },
+                                onRequestTranscribe = { startEpisodeTranscription(episode) },
+                                onRequestRefine = {
+                                    preferGeneratedTranscript = true
+                                    preferRefinedTranscript = true
+                                    speech?.refineEpisode(
                                         albumId = episode.album.id,
                                         albumTitle = episode.album.title.ifBlank { episode.track.albumTitle },
                                         trackId = episode.track.id,
-                                        positionMs = state.positionMs,
-                                        transcript = transcript,
-                                        speech = speech,
-                                        preferGenerated = preferGeneratedTranscript,
-                                        fetchOfficial = { id, force ->
-                                            transcriptCoordinator?.officialManuscript(id, forceRefresh = force)
-                                                ?: transcript.manuscript(id)
-                                        },
-                                        onOfficialLoaded = { hasOfficialTranscript = it },
-                                        onRequestTranscribe = { startEpisodeTranscription(episode) },
-                                        onSeek = { targetMs -> playback.seekTo(targetMs) },
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                            }
-                            PlayerPage.Comments -> PlayerPageFrame { PlayerComments(episode.track, comments, Modifier.fillMaxSize()) }
-                            PlayerPage.Playing -> PlayerStageLayout(
-                                cover = { UnifiedPlayerCover(episode.coverUrl, playing = state.wantsToPlay) },
-                                meta = {
-                                    val fav = episodeLibrary.favorite == true
-                                    PlayerMetaHeader(
-                                        title = episode.title,
-                                        subtitle = episode.subtitle,
-                                        onOpenSubtitle = { closeThen { onOpenAlbum(episode.album.id) } },
-                                        subtitleAction = R.string.player_view_album,
-                                        trailing = {
-                                            PlayerGlassIconButton(
-                                                icon = if (fav) XmIcons.Filled.Favorite else XmIcons.Outlined.FavoriteBorder,
-                                                contentDescription = stringResource(R.string.player_favorite),
-                                                onClick = episodeLibrary.onFavorite,
-                                                enabled = episodeLibrary.available && episodeLibrary.favorite != null,
-                                                tint = if (fav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        },
-                                        showPreviewSlot = timedCues.isNotEmpty(),
-                                        previewLine = activeTranscriptLine,
-                                        onOpenPreview = { scope.launch { pager.animateScrollToPage(PlayerPage.Transcript.ordinal) } },
-                                        previewAction = R.string.player_page_transcript,
+                                        episodeTitle = episode.track.title,
+                                        albumIntro = episode.album.intro,
+                                        resetExisting = false,
                                     )
                                 },
-                                controls = {
-                                    PlayerControls(
-                                        state = state,
-                                        queue = queue,
-                                        speed = speed,
-                                        sleep = sleep,
-                                        volumeHighlighted = muted || volume != 1f,
-                                        muted = muted,
-                                        playback = playback,
-                                        onOpenQueue = { showQueue = true },
-                                        onOpenSpeed = { showSpeed = true },
-                                        onOpenSleep = { showSleep = true },
-                                        onOpenBookmarks = { showBookmarks = playback.bookmarkEpisode() },
-                                        onOpenVolume = { showVolume = true },
-                                        onMore = { showActions = true },
-                                        download = EpisodeDownload(
-                                            task = episodeDownload,
-                                            onDownload = { downloadEpisode(episode) },
-                                            onPause = { scope.launch { downloads?.pause(episode.track.id) } },
-                                            onResume = { scope.launch { downloads?.resume(episode.track.id) } },
-                                        ),
-                                        onAccounts = { closeThen(onAccounts) },
-                                    )
-                                },
+                                onSeek = { targetMs -> playback.seekTo(targetMs) },
                                 modifier = Modifier.fillMaxSize(),
                             )
+                        }
+                    }
+                    val renderStage: @Composable (Boolean) -> Unit = { allowSplit ->
+                        PlayerStageLayout(
+                            cover = { UnifiedPlayerCover(episode.coverUrl, playing = state.wantsToPlay) },
+                            meta = {
+                                val fav = episodeLibrary.favorite == true
+                                PlayerMetaHeader(
+                                    title = episode.title,
+                                    subtitle = episode.subtitle,
+                                    onOpenSubtitle = { closeThen { onOpenAlbum(episode.album.id) } },
+                                    subtitleAction = R.string.player_view_album,
+                                    trailing = {
+                                        PlayerGlassIconButton(
+                                            icon = if (fav) XmIcons.Filled.Favorite else XmIcons.Outlined.FavoriteBorder,
+                                            contentDescription = stringResource(R.string.player_favorite),
+                                            onClick = episodeLibrary.onFavorite,
+                                            enabled = episodeLibrary.available && episodeLibrary.favorite != null,
+                                            tint = if (fav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    },
+                                    showPreviewSlot = timedCues.isNotEmpty() && !(isDualStage && showDualCompanion),
+                                    previewLine = activeTranscriptLine,
+                                    onOpenPreview = {
+                                        if (isDualStage) {
+                                            dualCompanionTab = PlayerPage.Transcript
+                                            showDualCompanion = true
+                                        } else {
+                                            scope.launch { pager.animateScrollToPage(PlayerPage.Transcript.ordinal) }
+                                        }
+                                    },
+                                    previewAction = R.string.player_page_transcript,
+                                )
+                            },
+                            controls = {
+                                PlayerControls(
+                                    state = state,
+                                    queue = queue,
+                                    speed = speed,
+                                    sleep = sleep,
+                                    volumeHighlighted = muted || volume != 1f,
+                                    muted = muted,
+                                    playback = playback,
+                                    onOpenQueue = {
+                                        if (!showQueue && !showSpeed && !showSleep && !showVolume && !showActions && showBookmarks == null && !showTranscriptSettings) {
+                                            showQueue = true
+                                        }
+                                    },
+                                    onOpenSpeed = {
+                                        if (!showQueue && !showSpeed && !showSleep && !showVolume && !showActions && showBookmarks == null && !showTranscriptSettings) {
+                                            showSpeed = true
+                                        }
+                                    },
+                                    onOpenSleep = {
+                                        if (!showQueue && !showSpeed && !showSleep && !showVolume && !showActions && showBookmarks == null && !showTranscriptSettings) {
+                                            showSleep = true
+                                        }
+                                    },
+                                    onOpenBookmarks = {
+                                        if (!showQueue && !showSpeed && !showSleep && !showVolume && !showActions && showBookmarks == null && !showTranscriptSettings) {
+                                            showBookmarks = playback.bookmarkEpisode()
+                                        }
+                                    },
+                                    onOpenVolume = {
+                                        if (!showQueue && !showSpeed && !showSleep && !showVolume && !showActions && showBookmarks == null && !showTranscriptSettings) {
+                                            showVolume = true
+                                        }
+                                    },
+                                    onMore = {
+                                        if (!showQueue && !showSpeed && !showSleep && !showVolume && !showActions && showBookmarks == null && !showTranscriptSettings) {
+                                            showActions = true
+                                        }
+                                    },
+                                    download = EpisodeDownload(
+                                        task = episodeDownload,
+                                        onDownload = { downloadEpisode(episode) },
+                                        onPause = { scope.launch { downloads?.pause(episode.track.id) } },
+                                        onResume = { scope.launch { downloads?.resume(episode.track.id) } },
+                                    ),
+                                    onAccounts = { closeThen(onAccounts) },
+                                )
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            allowHorizontalSplit = allowSplit,
+                        )
+                    }
+                    if (isDualStage) {
+                        DualStagePlayerContainer(
+                            tabs = listOf(PlayerPage.Transcript, PlayerPage.Comments),
+                            selectedTab = dualCompanionTab,
+                            onSelectTab = { dualCompanionTab = it },
+                            tabLabel = { stringResource(it.label) },
+                            showCompanion = showDualCompanion,
+                            stage = renderStage,
+                            companion = { tab ->
+                                when (tab) {
+                                    PlayerPage.Transcript -> renderTranscript()
+                                    PlayerPage.Comments -> PlayerComments(episode.track, comments, Modifier.fillMaxSize())
+                                    PlayerPage.Playing -> renderTranscript()
+                                }
+                            },
+                            companionTrailing = if (dualCompanionTab == PlayerPage.Transcript && speech != null) {
+                                {
+                                    TopGlassIconButton(
+                                        icon = XmIcons.Outlined.Tune,
+                                        contentDescription = stringResource(R.string.player_transcript_settings),
+                                        onClick = { showTranscriptSettings = true },
+                                    )
+                                }
+                            } else null,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    } else {
+                        SettlingPager(pager, Modifier.weight(1f).fillMaxWidth()) { index ->
+                            when (PlayerPage.entries[index]) {
+                                PlayerPage.Transcript -> PlayerPageFrame { renderTranscript() }
+                                PlayerPage.Comments -> PlayerPageFrame { PlayerComments(episode.track, comments, Modifier.fillMaxSize()) }
+                                PlayerPage.Playing -> renderStage(true)
+                            }
                         }
                     }
                 }
@@ -429,10 +536,13 @@ internal fun PlayerSheet(
             PlayerTranscriptSettingsSheet(
                 albumId = episode.album.id,
                 albumTitle = episode.album.title.ifBlank { episode.track.albumTitle },
+                episodeTitle = episode.track.title,
+                albumIntro = episode.album.intro,
                 trackId = episode.track.id,
                 hasOfficialTranscript = hasOfficialTranscript,
                 preferGenerated = preferGeneratedTranscript,
                 onPreferGenerated = { preferGeneratedTranscript = it },
+                onPreferRefined = { preferRefinedTranscript = it },
                 speech = speech,
                 onTranscribe = { startEpisodeTranscription(episode, resetExisting = true) },
                 onDismiss = { showTranscriptSettings = false },

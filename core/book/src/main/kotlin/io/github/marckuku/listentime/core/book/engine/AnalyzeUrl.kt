@@ -441,11 +441,21 @@ class AnalyzeUrl(
             b["chapter"] = chapter
             b["result"] = result
         }
-        val sharedScope = SourceJsScopeCache.scopeFor(source, scriptContext)
-        val scope = if (sharedScope != null) {
-            bindings.apply { prototype = sharedScope }
+        val scope = if (speakText != null) {
+            // Isolate JS scope per HTTP TTS request so concurrent multi-role prefetches never race on shared variables.
+            RhinoScriptEngine.getRuntimeScope(bindings).also { isolated ->
+                val lib = source?.jsLib?.trim()
+                if (!lib.isNullOrBlank()) {
+                    runCatching { RhinoScriptEngine.eval(lib, isolated, scriptContext) }
+                }
+            }
         } else {
-            RhinoScriptEngine.getRuntimeScope(bindings)
+            val sharedScope = SourceJsScopeCache.scopeFor(source, scriptContext)
+            if (sharedScope != null) {
+                bindings.apply { prototype = sharedScope }
+            } else {
+                RhinoScriptEngine.getRuntimeScope(bindings)
+            }
         }
         return RhinoScriptEngine.eval(jsStr, scope, scriptContext)
     }

@@ -43,10 +43,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.marckuku.listentime.R
+import io.github.marckuku.listentime.XmApplication
 import io.github.marckuku.listentime.core.designsystem.XmAlertDialog
 import io.github.marckuku.listentime.core.speech.AlbumGlossary
 import io.github.marckuku.listentime.core.speech.ModelDownloadState
 import io.github.marckuku.listentime.core.speech.TranscriptManager
+import io.github.marckuku.listentime.ui.components.AiRequiredDialog
+import io.github.marckuku.listentime.ui.components.AiRequirementReason
 import io.github.marckuku.listentime.ui.components.BrowsePage
 import io.github.marckuku.listentime.ui.components.EmptyState
 import io.github.marckuku.listentime.ui.components.FloatingSheet
@@ -57,6 +60,7 @@ import io.github.marckuku.listentime.ui.components.SettingsToneBadge
 import io.github.marckuku.listentime.ui.components.SplicedSettingsGroup
 import io.github.marckuku.listentime.ui.components.SplicedSettingsRow
 import io.github.marckuku.listentime.ui.components.XmSwitch
+import io.github.marckuku.listentime.ui.components.aiRequirementReason
 import io.github.marckuku.listentime.ui.components.quietClickable
 import io.github.marckuku.listentime.ui.components.rememberSettingsSplicedPalette
 import io.github.marckuku.listentime.ui.icons.XmIcons
@@ -73,6 +77,9 @@ internal fun SpeechSettingsSection(
     val context = LocalContext.current
     val modelState by speech.models.state.collectAsStateWithLifecycle()
     val autoTranscribe by speech.autoTranscribe.collectAsStateWithLifecycle()
+    val aiConfig = speech.aiSettings?.config?.collectAsStateWithLifecycle()?.value
+    val aiReason = aiRequirementReason(aiConfig)
+    var promptAiReason by remember { mutableStateOf<AiRequirementReason?>(null) }
     val glossaries by speech.glossaries.glossaries.collectAsStateWithLifecycle()
     val modifiedCount = remember(glossaries) { glossaries.values.count { it.entries.isNotEmpty() } }
 
@@ -99,6 +106,27 @@ internal fun SpeechSettingsSection(
                 onClick = { speech.setAutoTranscribe(!autoTranscribe) },
                 trailing = { XmSwitch(checked = autoTranscribe, onCheckedChange = null) },
             )
+        }
+        if (speech.aiClient != null) {
+            item { shape ->
+                val autoRefine = aiReason == null && aiConfig?.asrRefineAutoEnabled == true
+                SplicedSettingsRow(
+                    shape = shape,
+                    title = stringResource(R.string.ai_asr_auto_title),
+                    icon = XmIcons.Outlined.Lyrics,
+                    tone = SettingsTone.Listen,
+                    supporting = stringResource(R.string.ai_asr_auto_hint),
+                    checked = autoRefine,
+                    onClick = {
+                        if (aiReason != null) {
+                            promptAiReason = aiReason
+                        } else {
+                            speech.aiSettings?.update { it.copy(asrRefineAutoEnabled = !it.asrRefineAutoEnabled) }
+                        }
+                    },
+                    trailing = { XmSwitch(checked = autoRefine, onCheckedChange = null) },
+                )
+            }
         }
         item { shape ->
             SpeechPackStatusSplicedItem(
@@ -189,10 +217,17 @@ internal fun SpeechSettingsSection(
             },
         )
     }
+    promptAiReason?.let { reason ->
+        AiRequiredDialog(
+            reason = reason,
+            featureName = stringResource(R.string.ai_asr_auto_title),
+            onDismiss = { promptAiReason = null },
+        )
+    }
 }
 
 @Composable
-private fun SpeechPackStatusSplicedItem(
+internal fun SpeechPackStatusSplicedItem(
     shape: Shape,
     modelState: ModelDownloadState,
     packSizeLabel: String,
@@ -408,25 +443,75 @@ internal fun SpeechGlossariesPage(
         val title = selectedAlbum.albumTitle.ifBlank {
             stringResource(R.string.settings_speech_glossary_album_fallback, selectedAlbum.albumId)
         }
+        var confirmClear by remember(selectedAlbum.albumId) { mutableStateOf(false) }
         FloatingSheet(
             onDismiss = { editingAlbumId = null },
             sheetState = sheetState,
-            scrollable = true,
+            scrollable = false,
         ) { dismiss ->
-            FloatingSheetHeader(title = title, onDismiss = dismiss)
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                AlbumGlossaryEditor(
-                    albumId = selectedAlbum.albumId,
-                    albumTitle = selectedAlbum.albumTitle,
-                    entries = selectedAlbum.entries,
-                    store = speech.glossaries,
-                    modifier = Modifier.padding(16.dp),
+            FloatingSheetHeader(
+                title = title,
+                supporting = stringResource(R.string.settings_speech_glossary_terms_count, selectedAlbum.entries.size),
+                action = {
+                    if (selectedAlbum.entries.isNotEmpty()) {
+                        GlossaryClearIconButton {
+                            if (selectedAlbum.entries.size >= 5) {
+                                confirmClear = true
+                            } else {
+                                speech.glossaries.clearAlbum(selectedAlbum.albumId)
+                            }
+                        }
+                    }
+                },
+                onDismiss = dismiss,
+            )
+            val context = LocalContext.current
+            val app = context.applicationContext as? XmApplication
+            val aiConfig = speech.aiSettings?.config?.collectAsStateWithLifecycle()?.value
+            val aiReason = aiRequirementReason(aiConfig)
+            val aiReady = aiReason == null && speech.aiClient != null
+            var promptExtractReason by remember { mutableStateOf<AiRequirementReason?>(null) }
+            val extractStates by speech.glossaryExtractStates.collectAsStateWithLifecycle()
+            val extractState = extractStates[selectedAlbum.albumId] ?: io.github.marckuku.listentime.core.speech.GlossaryExtractState.Idle
+            AlbumGlossaryEditor(
+                albumId = selectedAlbum.albumId,
+                albumTitle = selectedAlbum.albumTitle,
+                entries = selectedAlbum.entries,
+                store = speech.glossaries,
+                extractState = extractState,
+                onStartExtract = if (selectedAlbum.albumId.isNotBlank() && speech.aiClient != null) ({ includeImages ->
+                    speech.startExtractGlossaryFromAlbum(
+                        albumId = selectedAlbum.albumId,
+                        albumTitle = selectedAlbum.albumTitle,
+                        albumIntro = null,
+                        includeImages = includeImages,
+                        fetchRichIntro = {
+                            runCatching { app?.album?.introduction(selectedAlbum.albumId, app.accounts.primaryCredentials()) }.getOrNull()
+                        },
+                    )
+                }) else null,
+                onRequireAiForExtract = if (!aiReady && selectedAlbum.albumId.isNotBlank()) ({
+                    promptExtractReason = aiReason ?: AiRequirementReason.Unconfigured
+                }) else null,
+            )
+            promptExtractReason?.let { reason ->
+                AiRequiredDialog(
+                    reason = reason,
+                    featureName = stringResource(R.string.ai_glossary_extract_action),
+                    onDismiss = { promptExtractReason = null },
+                    onBeforeNavigate = { editingAlbumId = null },
                 )
             }
+        }
+        if (confirmClear) {
+            GlossaryClearConfirmDialog(
+                count = selectedAlbum.entries.size,
+                onDismiss = { confirmClear = false },
+                onConfirm = {
+                    confirmClear = false
+                    speech.glossaries.clearAlbum(selectedAlbum.albumId)
+                },
+            )
         }
     } else if (selectedId != null) {
         // Close the sheet cleanly once the last term in the album is cleared.

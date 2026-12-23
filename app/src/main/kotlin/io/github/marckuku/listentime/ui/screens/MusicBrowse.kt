@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -46,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.marckuku.listentime.R
+import androidx.compose.foundation.layout.Spacer
+import io.github.marckuku.listentime.core.designsystem.LocalWindowSpec
 import io.github.marckuku.listentime.core.designsystem.XmLayout
 import io.github.marckuku.listentime.core.model.MusicSheet
 import io.github.marckuku.listentime.core.plugin.SheetTag
@@ -101,38 +104,62 @@ internal fun RankingPane(platform: String, browse: MusicBrowseViewModel, onOpenS
     val palette = rememberSettingsSplicedPalette()
     val bottomClearance = LocalDockHeight.current + XmLayout.ItemGap
     val topList = rememberLazyListState()
+    val windowSpec = LocalWindowSpec.current
     when {
         groups == null && lists.failed -> ErrorState("generic", { browse.retryTopLists(platform) })
         groups == null -> ListSkeleton()
         groups.isEmpty() -> MusicNothing()
-        else -> LazyColumn(
-            Modifier.fillMaxSize().softScrollEdges(topList), state = topList,
-            contentPadding = PaddingValues(top = 6.dp, bottom = bottomClearance),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            groups.forEachIndexed { index, group ->
-                if (group.title.isNotBlank()) {
-                    item(key = "title:$index") {
-                        Text(
-                            text = group.title,
-                            modifier = Modifier.padding(horizontal = XmLayout.PagePadding).padding(top = if (index == 0) 2.dp else 6.dp),
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp),
-                            fontWeight = FontWeight.SemiBold,
-                        )
+        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                Modifier.widthIn(max = windowSpec.browseMaxWidth).fillMaxSize().softScrollEdges(topList), state = topList,
+                contentPadding = PaddingValues(top = 6.dp, bottom = bottomClearance),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                groups.forEachIndexed { index, group ->
+                    if (group.title.isNotBlank()) {
+                        item(key = "title:$index") {
+                            Text(
+                                text = group.title,
+                                modifier = Modifier.padding(horizontal = windowSpec.pagePadding).padding(top = if (index == 0) 2.dp else 6.dp),
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
-                }
-                if (group.sheets.isNotEmpty()) {
-                    item(key = "card:$index") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = XmLayout.PagePadding),
-                            shape = RoundedCornerShape(18.dp),
-                            color = palette.cardSurface,
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                group.sheets.forEachIndexed { rowIndex, sheet ->
-                                    TopListRow(sheet, horizontalPadding = 12.dp) { onOpenSheet(sheet) }
-                                    if (rowIndex < group.sheets.lastIndex) {
-                                        MediaHairlineDivider(startIndent = TopListCardDividerIndent, endIndent = 12.dp)
+                    if (group.sheets.isNotEmpty()) {
+                        item(key = "card:$index") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = windowSpec.pagePadding),
+                                shape = RoundedCornerShape(18.dp),
+                                color = palette.cardSurface,
+                            ) {
+                                if (windowSpec.isDualPane && group.sheets.size > 1) {
+                                    val pairs = group.sheets.chunked(2)
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        pairs.forEachIndexed { pairIdx, pair ->
+                                            Row(Modifier.fillMaxWidth()) {
+                                                Box(Modifier.weight(1f)) {
+                                                    TopListRow(pair[0], horizontalPadding = 12.dp) { onOpenSheet(pair[0]) }
+                                                }
+                                                Box(Modifier.weight(1f)) {
+                                                    pair.getOrNull(1)?.let { second ->
+                                                        TopListRow(second, horizontalPadding = 12.dp) { onOpenSheet(second) }
+                                                    } ?: Spacer(Modifier.fillMaxWidth())
+                                                }
+                                            }
+                                            if (pairIdx < pairs.lastIndex) {
+                                                MediaHairlineDivider(startIndent = 12.dp, endIndent = 12.dp)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        group.sheets.forEachIndexed { rowIndex, sheet ->
+                                            TopListRow(sheet, horizontalPadding = 12.dp) { onOpenSheet(sheet) }
+                                            if (rowIndex < group.sheets.lastIndex) {
+                                                MediaHairlineDivider(startIndent = TopListCardDividerIndent, endIndent = 12.dp)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -247,14 +274,16 @@ private fun SheetGrid(square: SheetSquare, onLoadMore: () -> Unit, onRetry: () -
         square.loading,
         onLoadMore = onLoadMore,
     )
+    val windowSpec = LocalWindowSpec.current
+    val cellMinWidth = if (windowSpec.isDualPane) 132.dp else 104.dp
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyVerticalGrid(
-            GridCells.Adaptive(104.dp),
-            Modifier.widthIn(max = 960.dp).fillMaxSize().softScrollEdges(grid),
+            GridCells.Adaptive(cellMinWidth),
+            Modifier.widthIn(max = windowSpec.browseMaxWidth).fillMaxSize().softScrollEdges(grid),
             grid,
-            contentPadding = PaddingValues(start = XmLayout.PagePadding, end = XmLayout.PagePadding, top = 6.dp, bottom = bottomClearance),
-            horizontalArrangement = Arrangement.spacedBy(XmLayout.ItemGap),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = windowSpec.pagePadding, end = windowSpec.pagePadding, top = 6.dp, bottom = bottomClearance),
+            horizontalArrangement = Arrangement.spacedBy(if (windowSpec.isDualPane) 16.dp else XmLayout.ItemGap),
+            verticalArrangement = Arrangement.spacedBy(if (windowSpec.isDualPane) 18.dp else 14.dp),
         ) {
             items(square.sheets, key = { it.id }) { SheetCard(it, Modifier.fillMaxWidth()) { onOpen(it) } }
             item(key = "footer", span = { GridItemSpan(maxLineSpan) }) { PagingFooter(square.loading, square.failed, !square.isEnd, onRetry) }

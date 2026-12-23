@@ -50,4 +50,11 @@ class RssStore(root: File) {
         atomicWrite(recordsFile, BookJson.encodeToString(next))
         records.value = next
     }
+
+    @Synchronized fun replaceAll(feeds: List<RssSource>, readingRecords: Records) {
+        atomicWrite(sourcesFile, BookJson.encodeToString(feeds))
+        sources.value = feeds
+        atomicWrite(recordsFile, BookJson.encodeToString(readingRecords))
+        records.value = readingRecords
+    }
 }

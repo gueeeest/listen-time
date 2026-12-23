@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -46,7 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -62,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.marckuku.listentime.ui.icons.XmIcons
 import io.github.marckuku.listentime.R
+import io.github.marckuku.listentime.core.designsystem.LocalWindowSpec
 import io.github.marckuku.listentime.core.designsystem.XmLayout
 import kotlinx.coroutines.launch
 
@@ -97,7 +103,56 @@ internal fun DetailPage(
     val scope = rememberCoroutineScope()
     val motion = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    val windowSpec = LocalWindowSpec.current
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+
+    if (windowSpec.isDualPane && header != null) {
+        Box(Modifier.fillMaxSize().background(surfaceColor)) {
+            Row(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .width(windowSpec.detailHeaderPaneWidth)
+                        .fillMaxHeight()
+                        .drawBehind {
+                            drawLine(
+                                color = dividerColor,
+                                start = Offset(size.width - 0.5.dp.toPx(), 0f),
+                                end = Offset(size.width - 0.5.dp.toPx(), size.height),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        }
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = rememberBottomBarClearance(24.dp)),
+                ) {
+                    header()
+                }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clipToBounds(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    DetailTopBarSpace()
+                    content()
+                }
+            }
+            DetailTopBar(
+                title = title,
+                progress = { if (pinTitle) 1f else 0f },
+                onBack = onBack,
+                onShowHeader = {},
+                actions = actions,
+                navigation = navigation,
+                pinTitle = pinTitle,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+        return
+    }
+
+    Box(Modifier.fillMaxSize().background(surfaceColor)) {
         Column(
             Modifier.fillMaxSize().clipToBounds().nestedScroll(chrome.connection),
             horizontalAlignment = Alignment.CenterHorizontally,

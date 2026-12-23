@@ -23,6 +23,7 @@ data class CoverAlbum(val id: String, val name: String, val images: List<File>)
 class BookCoverStore(private val root: File) {
     private val albums = File(root, "cover-albums")
     private val scopeFile = File(root, "cover-scope.json")
+    val coversDirectory: File get() = File(root, "covers")
     private fun cache(book: Book) = File(root, "cover-search/${stableHash(normalizeBookKey(book.name, book.author))}.json")
 
     fun scope(): CoverScope = runCatching {

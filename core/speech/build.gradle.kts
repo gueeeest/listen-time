@@ -17,6 +17,7 @@ android {
 }
 
 dependencies {
+    api(project(":core:ai"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)

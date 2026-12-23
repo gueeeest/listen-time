@@ -289,6 +289,10 @@ class AutoTranscriptCoordinator(
         manual: Boolean,
         resetExisting: Boolean,
     ) {
+        val sel = playback.state.value.selection
+        val albumTitle = sel?.album?.title?.takeIf { it.isNotBlank() } ?: sel?.track?.albumTitle.orEmpty()
+        val episodeTitle = sel?.track?.title.orEmpty()
+        val albumIntro = sel?.album?.intro
         when (audio) {
             is EpisodeAudioSource.LocalFile -> speech.transcribeFile(
                 albumId = albumId,
@@ -297,6 +301,9 @@ class AutoTranscriptCoordinator(
                 anchorPositionMs = anchorPositionMs,
                 manual = manual,
                 resetExisting = resetExisting,
+                albumTitle = albumTitle,
+                episodeTitle = episodeTitle,
+                albumIntro = albumIntro,
             )
             is EpisodeAudioSource.CachedStream -> {
                 val followBuffer = !audio.fullyCached
@@ -318,6 +325,9 @@ class AutoTranscriptCoordinator(
                     isPlaybackEnded = isPlaybackEnded,
                     manual = manual,
                     resetExisting = resetExisting,
+                    albumTitle = albumTitle,
+                    episodeTitle = episodeTitle,
+                    albumIntro = albumIntro,
                 ) { requestFollowBuffer, shouldAbort, onWaitingChanged ->
                     episodeCache.openCacheOnlyDataSource(
                         cacheKey = audio.cacheKey,

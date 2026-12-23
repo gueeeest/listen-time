@@ -2,6 +2,7 @@
 
 package io.github.marckuku.listentime.ui.screens
 
+import io.github.marckuku.listentime.ui.components.frostedDock
 import io.github.marckuku.listentime.ui.components.softScrollEdges
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,11 +32,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.marckuku.listentime.R
 import io.github.marckuku.listentime.book.BookReadAloudController
+import io.github.marckuku.listentime.book.ParagraphSpeakerChip
 import io.github.marckuku.listentime.book.ReadAloudPhase
 import io.github.marckuku.listentime.book.ReadAloudState
 import io.github.marckuku.listentime.core.book.BookManager
 import io.github.marckuku.listentime.core.book.model.Book
 import io.github.marckuku.listentime.core.book.model.ReaderSettings
+import io.github.marckuku.listentime.core.book.narration.RoleGender
 import io.github.marckuku.listentime.core.designsystem.XmSheet
 import io.github.marckuku.listentime.core.media.NowPlaying
 import io.github.marckuku.listentime.core.media.SleepTimerState
@@ -43,6 +47,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import io.github.marckuku.listentime.ui.components.DetailArtworkBackdrop
 import io.github.marckuku.listentime.ui.components.PlayerMetaHeader
+import io.github.marckuku.listentime.ui.components.DualStagePlayerContainer
+import io.github.marckuku.listentime.ui.components.DualStagePlayerTopBar
 import io.github.marckuku.listentime.ui.components.PlayerStageLayout
 import io.github.marckuku.listentime.ui.components.SettlingPager
 import io.github.marckuku.listentime.ui.components.SheetHeader
@@ -80,10 +86,18 @@ internal fun NarrationPlayer(
     val pager = rememberPagerState(initialPage) { 2 }
     LaunchedEffect(pager.currentPage) { onPage(pager.currentPage) }
     var tool by remember(book.bookUrl) { mutableStateOf<NarrationTool?>(null) }
+    var reassignTarget by remember(book.bookUrl) { mutableStateOf<ParagraphSpeakerChip?>(null) }
+    var closing by remember { mutableStateOf(false) }
     fun close(next: () -> Unit = onDismiss) {
+        if (closing) return
+        closing = true
         scope.launch {
-            sheet.hide()
-            if (!sheet.isVisible) next()
+            try {
+                sheet.hide()
+                if (!sheet.isVisible) next()
+            } finally {
+                if (sheet.isVisible) closing = false
+            }
         }
     }
     XmSheet(
@@ -92,73 +106,127 @@ internal fun NarrationPlayer(
         contentColor = MaterialTheme.colorScheme.onSurface, scrimColor = Color.Transparent,
         dragHandle = null, contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
+        var showDualCompanion by rememberSaveable { mutableStateOf(true) }
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            val isDualStage = maxWidth >= 840.dp && maxHeight >= 480.dp
             book.displayCoverUrl?.let {
                 DetailArtworkBackdrop(it, Modifier.fillMaxWidth().height((maxHeight * .68f).coerceAtMost(540.dp)))
             }
             Column(Modifier.fillMaxSize().padding(WindowInsets.safeDrawing.asPaddingValues())) {
-                PlayerTopBar(
-                    pages = listOf(0, 1), page = pager.currentPage,
-                    label = { stringResource(if (it == 0) R.string.player_page_playing else R.string.narration_text) },
-                    onMinimize = { close() },
-                    onPage = { scope.launch { if (animated) pager.animateScrollToPage(it) else pager.scrollToPage(it) } },
-                    trailing = if (pager.currentPage == 1) ({
-                        TopGlassIconButton(
-                            icon = XmIcons.Outlined.Tune,
-                            contentDescription = stringResource(R.string.narration_options),
-                            onClick = { tool = NarrationTool.Reading },
-                        )
-                    }) else null,
-                )
+                if (isDualStage) {
+                    DualStagePlayerTopBar(
+                        onMinimize = { close() },
+                        showCompanion = showDualCompanion,
+                        onToggleCompanion = { showDualCompanion = !showDualCompanion },
+                    )
+                } else {
+                    PlayerTopBar(
+                        pages = listOf(0, 1), page = pager.currentPage,
+                        label = { stringResource(if (it == 0) R.string.player_page_playing else R.string.narration_text) },
+                        onMinimize = { close() },
+                        onPage = { scope.launch { if (animated) pager.animateScrollToPage(it) else pager.scrollToPage(it) } },
+                        trailing = if (pager.currentPage == 1) ({
+                            TopGlassIconButton(
+                                icon = XmIcons.Outlined.RecordVoiceOver,
+                                contentDescription = stringResource(R.string.book_tts_manage_engines),
+                                onClick = { tool = NarrationTool.Manager },
+                            )
+                        }) else null,
+                    )
+                }
                 val read = {
                     close {
                         val current = controller.state.value
                         onRead(book.copy(durChapterIndex = current.chapterIndex, durChapterPos = controller.sourceOffset(current.charOffset)))
                     }
                 }
-                SettlingPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
-                    if (page == 0) {
-                        PlayerStageLayout(
-                            portraitCover = true,
-                            cover = {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    val scale by animateFloatAsState(
-                                        if (now.wantsToPlay) 1f else PausedCoverScale,
-                                        if (animated) MaterialTheme.motionScheme.defaultSpatialSpec() else snap(),
-                                        label = "narrationCover",
-                                    )
-                                    BookCover(book.name, book.displayCoverUrl,
-                                        Modifier.fillMaxHeight().aspectRatio(.75f).graphicsLayer {
-                                            scaleX = scale
-                                            scaleY = scale
-                                        },
-                                        cornerRadius = 16.dp, elevation = CoverElevation, author = book.author)
-                                }
-                            },
-                            meta = {
-                                val preview = if (state.paraIndex < 0) state.paragraphs.firstOrNull() else state.spokenText
-                                PlayerMetaHeader(
-                                    title = state.chapterTitle,
-                                    subtitle = state.bookName,
-                                    onOpenSubtitle = read,
-                                    subtitleAction = R.string.narration_read,
-                                    showPreviewSlot = state.paragraphs.isNotEmpty() || !preview.isNullOrBlank(),
-                                    previewLine = preview,
-                                    onOpenPreview = { scope.launch { if (animated) pager.animateScrollToPage(1) else pager.scrollToPage(1) } },
-                                    previewAction = R.string.narration_text,
-                                    emphasis = emphasis,
+                val renderStage: @Composable (Boolean) -> Unit = { allowSplit ->
+                    PlayerStageLayout(
+                        portraitCover = true,
+                        cover = {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                val scale by animateFloatAsState(
+                                    if (now.wantsToPlay) 1f else PausedCoverScale,
+                                    if (animated) MaterialTheme.motionScheme.defaultSpatialSpec() else snap(),
+                                    label = "narrationCover",
                                 )
-                            },
-                            controls = {
-                                NarrationControls(state, now, settings.ttsSpeechRate, sleep, controller) { tool = it }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else PlayerPageFrame {
-                        Column(Modifier.fillMaxSize().padding(horizontal = PlayerPagePadding)) {
-                            NarrationText(state, controller, emphasis, Modifier.weight(1f))
-                            NarrationTransport(now, controller, state)
-                            Spacer(Modifier.height(PlayerBottomPadding))
+                                BookCover(book.name, book.displayCoverUrl,
+                                    Modifier.fillMaxHeight().aspectRatio(.75f).graphicsLayer {
+                                        scaleX = scale
+                                        scaleY = scale
+                                    },
+                                    cornerRadius = 16.dp, elevation = CoverElevation, author = book.author)
+                            }
+                        },
+                        meta = {
+                            val preview = if (state.paraIndex < 0) state.paragraphs.firstOrNull() else state.spokenText
+                            PlayerMetaHeader(
+                                title = state.chapterTitle,
+                                subtitle = state.bookName,
+                                onOpenSubtitle = read,
+                                subtitleAction = R.string.narration_read,
+                                showPreviewSlot = (state.paragraphs.isNotEmpty() || !preview.isNullOrBlank()) && !(isDualStage && showDualCompanion),
+                                previewLine = preview,
+                                onOpenPreview = {
+                                    if (isDualStage) {
+                                        showDualCompanion = true
+                                    } else {
+                                        scope.launch { if (animated) pager.animateScrollToPage(1) else pager.scrollToPage(1) }
+                                    }
+                                },
+                                previewAction = R.string.narration_text,
+                                emphasis = emphasis,
+                            )
+                        },
+                        controls = {
+                            NarrationControls(state, now, settings.ttsSpeechRate, sleep, controller) { tool = it }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        allowHorizontalSplit = allowSplit,
+                    )
+                }
+                if (isDualStage) {
+                    DualStagePlayerContainer(
+                        tabs = listOf(1),
+                        selectedTab = 1,
+                        onSelectTab = {},
+                        tabLabel = { stringResource(R.string.narration_text) },
+                        showCompanion = showDualCompanion,
+                        stage = renderStage,
+                        companion = {
+                            NarrationText(
+                                state = state,
+                                controller = controller,
+                                emphasis = emphasis,
+                                onTapSpeakerChip = { chip -> reassignTarget = chip },
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                            )
+                        },
+                        companionTrailing = {
+                            TopGlassIconButton(
+                                icon = XmIcons.Outlined.RecordVoiceOver,
+                                contentDescription = stringResource(R.string.book_tts_manage_engines),
+                                onClick = { tool = NarrationTool.Manager },
+                            )
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                } else {
+                    SettlingPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
+                        if (page == 0) {
+                            renderStage(true)
+                        } else PlayerPageFrame {
+                            Column(Modifier.fillMaxSize().padding(horizontal = PlayerPagePadding)) {
+                                NarrationText(
+                                    state = state,
+                                    controller = controller,
+                                    emphasis = emphasis,
+                                    onTapSpeakerChip = { chip -> reassignTarget = chip },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                NarrationTransport(now, controller, state)
+                                Spacer(Modifier.height(PlayerBottomPadding))
+                            }
                         }
                     }
                 }
@@ -182,10 +250,24 @@ internal fun NarrationPlayer(
                 onOff = timer::cancel, onDismiss = dismiss, onAddMinutes = { timer.extend(it) },
                 endPreset = R.string.book_tts_sleep_chapter, endStatus = R.string.narration_chapter_end,
             )
-            NarrationTool.Reading -> NarrationToolSheet(manager, { tool = NarrationTool.Purify }, dismiss)
+            NarrationTool.Reading -> NarrationToolSheet(
+                bookManager = manager,
+                onPurify = { tool = NarrationTool.Purify },
+                onDismiss = dismiss,
+            )
             NarrationTool.Purify -> PurificationSheet(
                 manager, controller.currentBook, controller.currentChapters.getOrNull(state.chapterIndex), state.processed,
+                onBeforeNavigate = dismiss,
             ) { tool = NarrationTool.Reading }
+        }
+        reassignTarget?.let { chip ->
+            ReassignSpeakerSheet(
+                bookManager = manager,
+                readAloud = controller,
+                utteranceIndex = chip.utteranceIndex,
+                currentSpeaker = chip.speaker,
+                onDismiss = { reassignTarget = null },
+            )
         }
     }
 }
@@ -269,7 +351,13 @@ private fun NarrationTransport(now: NowPlaying, controller: BookReadAloudControl
 }
 
 @Composable
-private fun NarrationText(state: ReadAloudState, controller: BookReadAloudController, emphasis: Color, modifier: Modifier) {
+private fun NarrationText(
+    state: ReadAloudState,
+    controller: BookReadAloudController,
+    emphasis: Color,
+    onTapSpeakerChip: (ParagraphSpeakerChip) -> Unit,
+    modifier: Modifier,
+) {
     val list = rememberLazyListState()
     val dragging by list.interactionSource.collectIsDraggedAsState()
     var follow by remember(state.chapterIndex) { mutableStateOf(true) }
@@ -290,7 +378,25 @@ private fun NarrationText(state: ReadAloudState, controller: BookReadAloudContro
                     if (state.phase == ReadAloudPhase.Error) {
                         Text(stringResource(R.string.book_tts_error), color = MaterialTheme.colorScheme.error)
                     } else if (state.paraIndex in state.paragraphs.indices) {
-                        Text(stringResource(R.string.narration_paragraph, state.paraIndex + 1, state.paragraphs.size),
+                        val paraStatus = buildString {
+                            append(stringResource(R.string.narration_paragraph, state.paraIndex + 1, state.paragraphs.size))
+                            if (state.multiRoleActive) {
+                                append(" · ")
+                                append(
+                                    when {
+                                        state.multiRoleAnalyzing && state.multiRoleTotalDialogues > 0 -> stringResource(
+                                            R.string.ai_multi_role_analyzing_progress,
+                                            state.multiRoleDoneDialogues,
+                                            state.multiRoleTotalDialogues,
+                                        )
+                                        state.multiRoleAnalyzing -> stringResource(R.string.ai_multi_role_analyzing)
+                                        state.multiRoleError != null -> stringResource(R.string.ai_multi_role_failed)
+                                        else -> stringResource(R.string.ai_multi_role_badge)
+                                    },
+                                )
+                            }
+                        }
+                        Text(paraStatus,
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -314,9 +420,9 @@ private fun NarrationText(state: ReadAloudState, controller: BookReadAloudContro
                     if (animated) motion.defaultEffectsSpec() else snap(),
                     label = "narrationColor",
                 )
+                val chips = if (state.multiRoleActive) state.paragraphSpeakers[index].orEmpty() else emptyList()
                 // Match ASR transcript typography (18sp / 30sp, uniform weight with subtle graphicsLayer scale).
-                Text(
-                    text = state.paragraphs[index],
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics { selected = current }
@@ -324,19 +430,136 @@ private fun NarrationText(state: ReadAloudState, controller: BookReadAloudContro
                             controller.jumpToParagraph(index)
                             follow = true
                         }
-                        .padding(vertical = 8.dp)
-                        .graphicsLayer {
-                            scaleX = textScale
-                            scaleY = textScale
-                            transformOrigin = TransformOrigin(0f, 0.5f)
-                            alpha = textAlpha
-                        },
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 18.sp,
-                        lineHeight = 30.sp,
-                    ),
-                    color = textColor,
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (chips.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val scheme = MaterialTheme.colorScheme
+                            chips.forEach { chip ->
+                                val chipBg = when {
+                                    chip.isExtra -> scheme.surfaceContainerHigh
+                                    chip.gender == RoleGender.Female -> scheme.tertiaryContainer
+                                    else -> scheme.primaryContainer
+                                }
+                                val chipFg = when {
+                                    chip.isExtra -> scheme.onSurfaceVariant
+                                    chip.gender == RoleGender.Female -> scheme.onTertiaryContainer
+                                    else -> scheme.onPrimaryContainer
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = chipBg.copy(alpha = if (current) 0.95f else 0.68f),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .quietClickable(role = Role.Button) { onTapSpeakerChip(chip) },
+                                ) {
+                                    Text(
+                                        text = if (chip.isExtra) {
+                                            stringResource(R.string.ai_cast_extra_chip, chip.speaker)
+                                        } else {
+                                            chip.speaker
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = chipFg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = state.paragraphs[index],
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = textScale
+                                scaleY = textScale
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                alpha = textAlpha
+                            },
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 18.sp,
+                            lineHeight = 30.sp,
+                        ),
+                        color = textColor,
+                    )
+                }
+            }
+        }
+        if (state.multiRoleActive && (state.multiRoleAnalyzing || state.multiRoleError != null)) {
+            val scheme = MaterialTheme.colorScheme
+            val isError = !state.multiRoleAnalyzing && state.multiRoleError != null
+            val pillLabel = when {
+                state.multiRoleAnalyzing && state.multiRoleTotalDialogues > 0 -> stringResource(
+                    R.string.ai_multi_role_analyzing_progress,
+                    state.multiRoleDoneDialogues,
+                    state.multiRoleTotalDialogues,
                 )
+                state.multiRoleAnalyzing -> stringResource(R.string.ai_multi_role_analyzing)
+                !state.multiRoleError.isNullOrBlank() -> stringResource(
+                    R.string.ai_multi_role_failed_detail,
+                    state.multiRoleError.orEmpty(),
+                )
+                else -> stringResource(R.string.ai_multi_role_failed)
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp, end = if (!follow) 52.dp else 0.dp)
+                    .frostedDock(28.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .padding(start = 12.dp, end = if (isError) 6.dp else 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (state.multiRoleAnalyzing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = scheme.primary,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = XmIcons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = scheme.error,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Text(
+                        text = pillLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = if (isError) scheme.error else scheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isError) {
+                        TextButton(
+                            onClick = controller::retryMultiRoleAnalysis,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text(stringResource(R.string.action_retry))
+                        }
+                        TextButton(
+                            onClick = controller::dismissMultiRoleError,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_close),
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         }
         if (!follow) {

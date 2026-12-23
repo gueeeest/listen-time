@@ -1,6 +1,8 @@
 package io.github.marckuku.listentime.core.designsystem
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,12 +11,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.remember
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -108,10 +115,10 @@ fun XmSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .windowInsetsPadding(
-                                contentWindowInsets().only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                                contentWindowInsets().only(WindowInsetsSides.Horizontal + WindowInsetsSides.Vertical),
                             )
                             .padding(horizontal = 8.dp)
-                            .padding(bottom = 10.dp),
+                            .padding(top = 8.dp, bottom = 10.dp),
                         shape = FloatingSheetShape,
                         color = containerColor,
                         contentColor = contentColor,
@@ -139,6 +146,87 @@ fun XmSheet(
                     }
                 } else {
                     content()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Right-anchored floating glass side sheet for large-screen list/queue panels (`400dp` wide, 28dp rounded corners,
+ * specular top rim, scrim dismissal, and full text-scale alignment).
+ */
+@Composable
+fun XmSideSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 400.dp,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentColor: Color = contentColorFor(containerColor),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
+    val topRim = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.94f)
+    val borderStroke = BorderStroke(
+        0.5.dp,
+        if (isDark) Color.Black.copy(alpha = 0.45f) else scheme.outlineVariant.copy(alpha = 0.45f),
+    )
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        XmSheetTextScale {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismissRequest,
+                    )
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(12.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Surface(
+                    modifier = modifier
+                        .width(width)
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        ),
+                    shape = FloatingSheetShape,
+                    color = containerColor,
+                    contentColor = contentColor,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 18.dp,
+                    border = borderStroke,
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .drawWithContent {
+                                drawContent()
+                                val inset = 24.dp.toPx().coerceAtMost(size.width / 4f)
+                                val y = 0.75.dp.toPx()
+                                drawLine(
+                                    color = topRim,
+                                    start = Offset(inset, y),
+                                    end = Offset(size.width - inset, y),
+                                    strokeWidth = 1.dp.toPx(),
+                                )
+                            },
+                    ) {
+                        content()
+                    }
                 }
             }
         }

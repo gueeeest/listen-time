@@ -74,6 +74,8 @@ import io.github.marckuku.listentime.R
 import io.github.marckuku.listentime.core.book.BookCacheTask
 import io.github.marckuku.listentime.core.book.BookManager
 import io.github.marckuku.listentime.core.book.model.Book
+import androidx.compose.foundation.layout.widthIn
+import io.github.marckuku.listentime.core.designsystem.LocalWindowSpec
 import io.github.marckuku.listentime.core.designsystem.XmLayout
 import io.github.marckuku.listentime.ui.components.BatchButton
 import io.github.marckuku.listentime.ui.components.BatchConfirmation
@@ -715,37 +717,46 @@ private fun BookshelfItems(
     modifier: Modifier = Modifier,
 ) {
     val list = rememberLazyGridState()
-    val minimumWidth = if (LocalDensity.current.fontScale > 1.3f) 128.dp else 96.dp
-    LazyVerticalGrid(
-        state = list,
-        columns = if (gridMode) GridCells.Adaptive(minimumWidth) else GridCells.Fixed(1),
-        modifier = modifier.fillMaxWidth().softScrollEdges(list),
-        contentPadding = PaddingValues(
-            start = XmLayout.PagePadding,
-            end = XmLayout.PagePadding,
-            top = 6.dp,
-            bottom = LocalDockHeight.current + if (batch.active) SelectionToolbarSpace else XmLayout.ItemGap,
-        ),
-        horizontalArrangement = Arrangement.spacedBy(15.dp),
-        verticalArrangement = Arrangement.spacedBy(if (gridMode) 20.dp else 0.dp),
-    ) {
-        itemsIndexed(books, key = { _, it -> it.bookUrl }) { index, book ->
-            val activeTask = cacheTasks[book.bookUrl]?.takeIf { it.isActive }
-            val checked = book.bookUrl in batch.keys
-            if (gridMode) {
-                ShelfTile(
-                    book = book,
-                    activeTask = activeTask,
-                    selecting = batch.active,
-                    checked = checked,
-                    onClick = onClick,
-                    onMore = onMore,
-                )
-            } else {
-                Column(Modifier.fillMaxWidth()) {
-                    ShelfRow(book, activeTask, onClick, onMore, checked.takeIf { batch.active })
-                    if (index < books.lastIndex) {
-                        MediaHairlineDivider(startIndent = 70.dp, endIndent = 0.dp)
+    val windowSpec = LocalWindowSpec.current
+    val fontScale = LocalDensity.current.fontScale
+    val minimumWidth = when {
+        fontScale > 1.3f -> 136.dp
+        windowSpec.isDualPane -> 124.dp
+        else -> 96.dp
+    }
+    val listColumns = if (windowSpec.isDualPane) 2 else 1
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        LazyVerticalGrid(
+            state = list,
+            columns = if (gridMode) GridCells.Adaptive(minimumWidth) else GridCells.Fixed(listColumns),
+            modifier = Modifier.widthIn(max = windowSpec.browseMaxWidth).fillMaxSize().softScrollEdges(list),
+            contentPadding = PaddingValues(
+                start = windowSpec.pagePadding,
+                end = windowSpec.pagePadding,
+                top = 6.dp,
+                bottom = LocalDockHeight.current + if (batch.active) SelectionToolbarSpace else XmLayout.ItemGap,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (windowSpec.isDualPane) 20.dp else 15.dp),
+            verticalArrangement = Arrangement.spacedBy(if (gridMode) 20.dp else 0.dp),
+        ) {
+            itemsIndexed(books, key = { _, it -> it.bookUrl }) { index, book ->
+                val activeTask = cacheTasks[book.bookUrl]?.takeIf { it.isActive }
+                val checked = book.bookUrl in batch.keys
+                if (gridMode) {
+                    ShelfTile(
+                        book = book,
+                        activeTask = activeTask,
+                        selecting = batch.active,
+                        checked = checked,
+                        onClick = onClick,
+                        onMore = onMore,
+                    )
+                } else {
+                    Column(Modifier.fillMaxWidth()) {
+                        ShelfRow(book, activeTask, onClick, onMore, checked.takeIf { batch.active })
+                        if (index < books.size - listColumns) {
+                            MediaHairlineDivider(startIndent = 70.dp, endIndent = 0.dp)
+                        }
                     }
                 }
             }

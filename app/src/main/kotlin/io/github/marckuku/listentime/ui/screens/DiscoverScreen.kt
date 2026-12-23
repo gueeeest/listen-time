@@ -41,6 +41,7 @@ import io.github.marckuku.listentime.browse.ChannelState
 import io.github.marckuku.listentime.browse.ChannelsState
 import io.github.marckuku.listentime.browse.DiscoverState
 import io.github.marckuku.listentime.browse.DiscoverViewModel
+import io.github.marckuku.listentime.core.designsystem.LocalWindowSpec
 import io.github.marckuku.listentime.core.designsystem.XmLayout
 import io.github.marckuku.listentime.core.designsystem.XmPreview
 import io.github.marckuku.listentime.core.designsystem.XmPreviews
@@ -223,23 +224,43 @@ private fun Feed(content: HomeContent, ranking: HotRanking?, rankingFailed: Bool
     val sections = content.sections.filter { !it.ranking && it.albums.isNotEmpty() }
     val featured = if (recommended) sections.firstOrNull() else sections.firstOrNull()?.takeIf { it.albums.size >= 3 }
     val shelves = if (featured != null) sections.drop(1) else sections
+    val windowSpec = LocalWindowSpec.current
+    val hasRanking = ranking != null && ranking.section.albums.isNotEmpty()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val edgeState = rememberLazyListState()
         LazyColumn(
-            Modifier.widthIn(max = XmLayout.ContentWidth).fillMaxSize().softScrollEdges(edgeState), state = edgeState,
+            Modifier.widthIn(max = windowSpec.browseMaxWidth).fillMaxSize().softScrollEdges(edgeState), state = edgeState,
             contentPadding = PaddingValues(top = 6.dp, bottom = LocalDockHeight.current + XmLayout.ItemGap),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            if (featured != null) item(key = "featured") {
-                if (recommended) RecommendedFeatured(featured, actions.onAllAlbums, actions.onAlbum)
-                else Featured(featured, actions.onAllAlbums, actions.onAlbum)
-            }
-            if (ranking != null && ranking.section.albums.isNotEmpty()) {
-                item(key = "ranking") { RankingSection(ranking, { actions.onFullRanking(pageId) }, actions.onAlbum) }
-            } else if (rankingFailed) {
-                item(key = "ranking-retry") {
-                    Box(Modifier.padding(horizontal = XmLayout.PagePadding)) {
-                        BrowsePillChip(stringResource(R.string.action_retry), selected = false, onClick = { actions.onRetryRanking(pageId) }, role = Role.Button)
+            if (windowSpec.isDualPane && featured != null && hasRanking) {
+                item(key = "hero-split") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Box(Modifier.weight(1.25f)) {
+                            if (recommended) RecommendedFeatured(featured, actions.onAllAlbums, actions.onAlbum)
+                            else Featured(featured, actions.onAllAlbums, actions.onAlbum)
+                        }
+                        Box(Modifier.weight(1f)) {
+                            RankingSection(ranking, { actions.onFullRanking(pageId) }, actions.onAlbum)
+                        }
+                    }
+                }
+            } else {
+                if (featured != null) item(key = "featured") {
+                    if (recommended) RecommendedFeatured(featured, actions.onAllAlbums, actions.onAlbum)
+                    else Featured(featured, actions.onAllAlbums, actions.onAlbum)
+                }
+                if (hasRanking) {
+                    item(key = "ranking") { RankingSection(ranking, { actions.onFullRanking(pageId) }, actions.onAlbum) }
+                } else if (rankingFailed) {
+                    item(key = "ranking-retry") {
+                        Box(Modifier.padding(horizontal = windowSpec.pagePadding)) {
+                            BrowsePillChip(stringResource(R.string.action_retry), selected = false, onClick = { actions.onRetryRanking(pageId) }, role = Role.Button)
+                        }
                     }
                 }
             }

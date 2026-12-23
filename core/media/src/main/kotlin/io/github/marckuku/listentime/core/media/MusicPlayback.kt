@@ -246,6 +246,26 @@ class MusicPlayback(
         positionMs: Long = 0,
     ) {
         val target = songs.getOrNull(index) ?: return
+        val current = mutableState.value
+        val sameSong = current.song?.key == target.key &&
+            current.phase != PlaybackPhase.Failed &&
+            current.phase != PlaybackPhase.Idle
+        if (sameSong) {
+            this.loadMore = loadMore
+            pagesEnded = false
+            val sameQueue = list.items.size == songs.size &&
+                list.items.indices.all { list.items[it].key == songs[it].key }
+            if (!sameQueue) {
+                list.replace(songs, shuffle = mutableQueue.value.mode == MusicPlayMode.Shuffle)
+                list.currentKey = target.key
+                singleSources.clear()
+                setPlayed(SongQueue(UUID.randomUUID().toString(), source, SongQueue.window(songs, index)), save = true)
+                publishQueue()
+                remember()
+            }
+            if (!current.wantsToPlay) resume()
+            return
+        }
         failures = 0
         paging?.cancel()
         this.loadMore = loadMore
@@ -258,6 +278,15 @@ class MusicPlayback(
 
     /** Plays [song] now, right after the current song; the rest of the queue is kept. */
     fun playNow(song: MusicItem, source: MusicPlaySource? = null) {
+        val current = mutableState.value
+        val sameSong = current.song?.key == song.key &&
+            current.phase != PlaybackPhase.Failed &&
+            current.phase != PlaybackPhase.Idle
+        if (sameSong) {
+            source?.let { singleSources[song.key] = it }
+            if (!current.wantsToPlay) resume()
+            return
+        }
         failures = 0
         source?.let { singleSources[song.key] = it }
         list.insertAfterCurrent(song)

@@ -3,9 +3,11 @@ package io.github.marckuku.listentime.ui.screens
 import io.github.marckuku.listentime.ui.components.softScrollEdges
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,7 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.marckuku.listentime.R
+import io.github.marckuku.listentime.core.designsystem.LocalWindowSpec
 import io.github.marckuku.listentime.core.designsystem.XmLayout
+import io.github.marckuku.listentime.core.designsystem.XmSideSheet
 import io.github.marckuku.listentime.core.media.PlaybackQueueState
 import io.github.marckuku.listentime.ui.components.FloatingSheet
 import io.github.marckuku.listentime.ui.components.LoadMoreEffect
@@ -67,13 +71,36 @@ internal fun QueuePanel(
     header: @Composable () -> Unit,
     content: LazyListScope.() -> Unit,
 ) {
-    FloatingSheet(onDismiss, contentPadding = PaddingValues(16.dp), verticalSpacing = 8.dp) {
-        header()
-        Surface(shape = RoundedCornerShape(18.dp), color = sheetRaisedSurfaceColor()) {
-            LazyColumn(
-                Modifier.fillMaxWidth().fillMaxHeight(.6f).softScrollEdges(list, overArtwork = true), state = list,
-                contentPadding = PaddingValues(vertical = 4.dp), content = content,
-            )
+    if (LocalWindowSpec.current.useSideSheet) {
+        XmSideSheet(onDismissRequest = onDismiss) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                header()
+                Surface(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = sheetRaisedSurfaceColor(),
+                ) {
+                    LazyColumn(
+                        Modifier.fillMaxSize().softScrollEdges(list, overArtwork = true),
+                        state = list,
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        content = content,
+                    )
+                }
+            }
+        }
+    } else {
+        FloatingSheet(onDismiss, contentPadding = PaddingValues(16.dp), verticalSpacing = 8.dp) {
+            header()
+            Surface(shape = RoundedCornerShape(18.dp), color = sheetRaisedSurfaceColor()) {
+                LazyColumn(
+                    Modifier.fillMaxWidth().fillMaxHeight(.6f).softScrollEdges(list, overArtwork = true), state = list,
+                    contentPadding = PaddingValues(vertical = 4.dp), content = content,
+                )
+            }
         }
     }
 }

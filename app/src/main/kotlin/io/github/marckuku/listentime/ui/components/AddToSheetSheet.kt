@@ -74,7 +74,10 @@ fun AddToSheetSheet(
     val showMessage = rememberShowMessage()
     val resources = LocalResources.current
     var creating by rememberSaveable { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
     fun put(id: String, name: String) {
+        if (submitted) return
+        submitted = true
         val message = if (move && from != null) {
             library.moveSongs(songs, from, id)
             resources.getString(R.string.music_sheet_moved, name)
@@ -93,6 +96,7 @@ fun AddToSheetSheet(
             stringResource(R.string.library_sheet_new), stringResource(R.string.library_sheet_create),
             onDismiss = { creating = false },
         ) { name ->
+            if (submitted) return@SheetNameDialog
             creating = false
             put(library.createSheet(name), name)
         }
@@ -198,10 +202,16 @@ internal fun SheetNameDialog(
     onConfirm: (String) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf(initial) }
+    var confirmed by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val value = name.trim()
-    val valid = value.isNotEmpty() && value != initial.trim()
+    val valid = value.isNotEmpty() && value != initial.trim() && !confirmed
+    fun submitOnce() {
+        if (!valid) return
+        confirmed = true
+        onConfirm(value)
+    }
     XmAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -212,11 +222,11 @@ internal fun SheetNameDialog(
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 label = stringResource(R.string.library_sheet_name),
                 imeAction = ImeAction.Done,
-                onImeAction = { if (valid) onConfirm(value) },
+                onImeAction = ::submitOnce,
             )
         },
         confirmButton = {
-            Button(onClick = { onConfirm(value) }, enabled = valid) { Text(confirm) }
+            Button(onClick = ::submitOnce, enabled = valid) { Text(confirm) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
