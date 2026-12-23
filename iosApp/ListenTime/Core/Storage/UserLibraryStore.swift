@@ -32,6 +32,7 @@ struct AppBackupDocument: Codable {
     let starredSheets: [MusicSheet]
     let history: [ListenHistoryEntry]
     let subscriptions: [PluginSubscription]
+    let pluginSnapshot: PluginBackupSnapshot?
 }
 
 /// Persists local unified listening history (audiobook + music), liked songs, and starred music sheets.
@@ -145,15 +146,20 @@ final class UserLibraryStore: ObservableObject {
 
     // MARK: - Backup & Restore
 
-    func exportBackupJSON(subscriptions: [PluginSubscription], settings: SettingsBackupPayload) throws -> Data {
+    func exportBackupJSON(
+        subscriptions: [PluginSubscription],
+        settings: SettingsBackupPayload,
+        pluginSnapshot: PluginBackupSnapshot? = nil
+    ) throws -> Data {
         let doc = AppBackupDocument(
-            version: 1,
+            version: 2,
             exportedAt: Date().timeIntervalSince1970,
             settings: settings,
             likedSongs: likedSongs,
             starredSheets: starredSheets,
             history: history,
-            subscriptions: subscriptions
+            subscriptions: subscriptions,
+            pluginSnapshot: pluginSnapshot
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -164,12 +170,11 @@ final class UserLibraryStore: ObservableObject {
         _ data: Data,
         pluginManager: PluginManager,
         settings: AppSettingsStore
-    ) throws -> (liked: Int, sheets: Int, historyCount: Int, subs: Int) {
+    ) async throws -> (liked: Int, sheets: Int, historyCount: Int, subs: Int, scripts: Int) {
         let doc = try JSONDecoder().decode(AppBackupDocument.self, from: data)
         if let s = doc.settings {
             settings.restore(from: s)
         }
-        // Merge without duplicates, preserving existing items if not overwritten.
         var likedMap = Set(likedSongs.map(\.key))
         for song in doc.likedSongs where likedMap.insert(song.key).inserted {
             likedSongs.append(song)
@@ -191,7 +196,11 @@ final class UserLibraryStore: ObservableObject {
         for sub in doc.subscriptions {
             pluginManager.addSubscription(name: sub.name, url: sub.url)
         }
-        return (doc.likedSongs.count, doc.starredSheets.count, doc.history.count, doc.subscriptions.count)
+        var restoredScripts = 0
+        if let snapshot = doc.pluginSnapshot {
+            restoredScripts = await pluginManager.restorePluginSnapshot(snapshot)
+        }
+        return (doc.likedSongs.count, doc.starredSheets.count, doc.history.count, doc.subscriptions.count, restoredScripts)
     }
 
     // MARK: - Persistence

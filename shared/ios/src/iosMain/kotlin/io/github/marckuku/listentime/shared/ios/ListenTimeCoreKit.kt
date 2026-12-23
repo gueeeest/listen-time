@@ -14,6 +14,8 @@ import io.github.marckuku.listentime.core.account.UsageService
 import io.github.marckuku.listentime.core.model.Album
 import io.github.marckuku.listentime.core.model.AlbumDetail
 import io.github.marckuku.listentime.core.model.AlbumListing
+import io.github.marckuku.listentime.core.model.AlbumReplies
+import io.github.marckuku.listentime.core.model.AlbumReviews
 import io.github.marckuku.listentime.core.model.AlbumSkip
 import io.github.marckuku.listentime.core.model.BrowseCategory
 import io.github.marckuku.listentime.core.model.CategoryChannel
@@ -43,6 +45,8 @@ import io.github.marckuku.listentime.core.protocol.PlaybackAuthorization
 import io.github.marckuku.listentime.core.protocol.SmsChallenge
 import io.github.marckuku.listentime.core.protocol.SubscribedAlbum
 import io.github.marckuku.listentime.core.protocol.SubscriptionsPage
+import io.github.marckuku.listentime.core.protocol.TrackComment
+import io.github.marckuku.listentime.core.protocol.TrackCommentPage
 import io.github.marckuku.listentime.core.protocol.XmlyAlbum
 import io.github.marckuku.listentime.core.protocol.XmlyAnchor
 import io.github.marckuku.listentime.core.protocol.XmlyBrowse
@@ -380,6 +384,30 @@ class ListenTimeCoreContainer(storage: RawAccountStorage) {
     suspend fun setTrackFavorite(trackId: String, albumId: String, favorite: Boolean) {
         val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
         library.setFavorite(credentials, trackId, albumId, favorite)
+    }
+
+    suspend fun loadAlbumReviews(albumId: String, page: Int, newest: Boolean): AlbumReviews =
+        album.reviews(albumId, page, newest)
+
+    suspend fun loadAlbumReviewReplies(albumId: String, commentId: String, page: Int): AlbumReplies =
+        album.replies(albumId, commentId, page)
+
+    suspend fun loadTrackComments(trackId: String, page: Int): TrackCommentPage =
+        withAccountFallback { comments.load(trackId, page, it) }
+
+    suspend fun postTrackComment(trackId: String, content: String) {
+        val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
+        comments.create(credentials, trackId, content)
+    }
+
+    suspend fun setTrackCommentLiked(trackId: String, comment: TrackComment, liked: Boolean) {
+        val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
+        comments.setLiked(credentials, trackId, comment, liked)
+    }
+
+    suspend fun deleteTrackComment(trackId: String, comment: TrackComment) {
+        val credentials = accounts.primaryCredentials() ?: throw XmlyException("login_required", definitive = true)
+        comments.delete(credentials, trackId, comment)
     }
 
     suspend fun resolvePlayback(trackId: String): PlaybackAuthorization {

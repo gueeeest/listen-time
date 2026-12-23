@@ -1,6 +1,8 @@
 import Combine
 import SwiftUI
 
+private let aggregateSearchKey = "__aggregate__"
+
 struct MusicSearchView: View {
     @EnvironmentObject private var env: AppEnvironment
 
@@ -10,9 +12,11 @@ struct MusicSearchView: View {
 }
 
 private struct MusicSearchHostView: View {
+    @EnvironmentObject private var env: AppEnvironment
     @EnvironmentObject private var player: AudioPlaybackEngine
     @ObservedObject var pluginManager: PluginManager
     @StateObject private var vm: MusicSearchViewModel
+    @State private var showScopeSheet = false
 
     private let searchTypes: [(MusicSearchType, String)] = [
         (.music, NSLocalizedString("music.search.songs", comment: "")),
@@ -27,7 +31,8 @@ private struct MusicSearchHostView: View {
     }
 
     var body: some View {
-        let platforms = pluginManager.enabledPlugins.filter { $0.supportsSearch(vm.selectedType) }
+        let platforms = pluginManager.enabledCatalogPlugins.filter { $0.supportsSearch(vm.selectedType) }
+        let showAggregate = platforms.count >= 2
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 HStack {
@@ -77,12 +82,46 @@ private struct MusicSearchHostView: View {
             if !platforms.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        if showAggregate {
+                            let isAgg = vm.activePlatform == aggregateSearchKey
+                            Button {
+                                vm.selectPlatform(aggregateSearchKey)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "square.stack.3d.up.fill")
+                                        .font(.system(size: 10))
+                                    Text(NSLocalizedString("music.search.aggregate", comment: ""))
+                                }
+                                .font(.caption.weight(isAgg ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(isAgg ? Color.accentColor.opacity(0.20) : Color.secondary.opacity(0.08))
+                                .foregroundColor(isAgg ? .accentColor : .secondary)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+
+                            if isAgg {
+                                Button {
+                                    showScopeSheet = true
+                                } label: {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(6)
+                                        .background(Color.secondary.opacity(0.10))
+                                        .foregroundColor(.secondary)
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
                         ForEach(platforms) { plugin in
                             let selected = vm.activePlatform == plugin.platform
                             Button {
                                 vm.selectPlatform(plugin.platform)
                             } label: {
-                                Text(plugin.platform)
+                                Text(plugin.displayName)
                                     .font(.caption.weight(selected ? .semibold : .regular))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
@@ -126,18 +165,27 @@ private struct MusicSearchHostView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 32)
                 } else {
+                    let isAggregate = vm.activePlatform == aggregateSearchKey
                     switch vm.selectedType {
                     case .music, .lyric:
                         ForEach(Array(vm.songs.enumerated()), id: \.element.key) { index, song in
-                            Button {
-                                player.playMusic(songs: vm.songs, startAt: index)
-                            } label: {
-                                MusicSongRowView(
-                                    song: song,
-                                    isCurrent: player.activeKind == .music && player.currentSong?.key == song.key
-                                )
+                            HStack(spacing: 8) {
+                                Button {
+                                    player.playMusic(songs: vm.songs, startAt: index)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        MusicSongRowView(
+                                            song: song,
+                                            isCurrent: player.activeKind == .music && player.currentSong?.key == song.key
+                                        )
+                                        if isAggregate {
+                                            sourceTag(for: song.platform)
+                                                .padding(.leading, 56)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     case .album:
                         ForEach(vm.albums, id: \.key) { album in
@@ -151,6 +199,9 @@ private struct MusicSearchHostView: View {
                                         Text(album.title).font(.body).lineLimit(1)
                                         Text([album.artist, album.date].filter { !$0.isEmpty }.joined(separator: " · "))
                                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        if isAggregate {
+                                            sourceTag(for: album.platform)
+                                        }
                                     }
                                 }
                             }
@@ -169,6 +220,9 @@ private struct MusicSearchHostView: View {
                                             Text(String(format: NSLocalizedString("discover.anchor.fans", comment: ""), formatCompactCount(fans)))
                                                 .font(.caption).foregroundStyle(.secondary)
                                         }
+                                        if isAggregate {
+                                            sourceTag(for: artist.platform)
+                                        }
                                     }
                                 }
                             }
@@ -185,6 +239,9 @@ private struct MusicSearchHostView: View {
                                         Text(sheet.title).font(.body).lineLimit(1)
                                         if !sheet.artist.isEmpty {
                                             Text(sheet.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        if isAggregate {
+                                            sourceTag(for: sheet.platform)
                                         }
                                     }
                                 }
@@ -219,6 +276,82 @@ private struct MusicSearchHostView: View {
         .onAppear {
             vm.ensurePlatformSelected()
         }
+        .sheet(isPresented: $showScopeSheet) {
+            AggregateScopeSheet(
+                candidates: platforms,
+                selectedPlatforms: vm.effectiveAggregateScope(from: platforms)
+            ) { updated in
+                showScopeSheet = false
+                vm.setAggregateScope(updated)
+            }
+        }
+    }
+
+    private func sourceTag(for platform: String) -> some View {
+        let name = pluginManager.installedPlugin(for: platform)?.displayName ?? platform
+        return Text(name)
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.accentColor.opacity(0.14))
+            .foregroundColor(.accentColor)
+            .clipShape(Capsule())
+    }
+}
+
+private struct AggregateScopeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let candidates: [InstalledPlugin]
+    @State private var selected: Set<String>
+    let onApply: (Set<String>) -> Void
+
+    init(candidates: [InstalledPlugin], selectedPlatforms: Set<String>, onApply: @escaping (Set<String>) -> Void) {
+        self.candidates = candidates
+        _selected = State(initialValue: selectedPlatforms)
+        self.onApply = onApply
+    }
+
+    var body: some View {
+        CompatNavigationStack {
+            List {
+                ForEach(candidates) { plugin in
+                    Button {
+                        if selected.contains(plugin.platform) {
+                            if selected.count > 1 {
+                                selected.remove(plugin.platform)
+                            }
+                        } else {
+                            selected.insert(plugin.platform)
+                        }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(plugin.displayName).foregroundColor(.primary)
+                                Text(plugin.protocolType.badgeLabel).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if selected.contains(plugin.platform) {
+                                Image(systemName: "checkmark.circle.fill").foregroundColor(.accentColor)
+                            } else {
+                                Image(systemName: "circle").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(NSLocalizedString("music.search.aggregate_scope", comment: ""))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(NSLocalizedString("common.cancel", comment: "")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(NSLocalizedString("common.confirm", comment: "")) {
+                        onApply(selected)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -231,6 +364,7 @@ private final class MusicSearchViewModel: ObservableObject {
     @Published var query: String = ""
     @Published private(set) var selectedType: MusicSearchType = .music
     @Published private(set) var activePlatform: String?
+    @Published private(set) var customAggregateScope: Set<String>?
     @Published private(set) var songs: [MusicItem] = []
     @Published private(set) var albums: [MusicAlbum] = []
     @Published private(set) var artists: [MusicArtist] = []
@@ -255,12 +389,33 @@ private final class MusicSearchViewModel: ObservableObject {
         self.catalog = catalog
     }
 
+    func effectiveAggregateScope(from supported: [InstalledPlugin]) -> Set<String> {
+        if let custom = customAggregateScope {
+            let valid = Set(supported.map(\.platform)).intersection(custom)
+            if !valid.isEmpty { return valid }
+        }
+        return Set(supported.prefix(5).map(\.platform))
+    }
+
+    func setAggregateScope(_ scope: Set<String>) {
+        customAggregateScope = scope
+        if hasSearched && activePlatform == aggregateSearchKey {
+            submitSearch()
+        }
+    }
+
     func ensurePlatformSelected() {
-        let supported = pluginManager.enabledPlugins.filter { $0.supportsSearch(selectedType) }
+        let supported = pluginManager.enabledCatalogPlugins.filter { $0.supportsSearch(selectedType) }
+        if activePlatform == aggregateSearchKey {
+            if supported.count >= 2 { return }
+            activePlatform = supported.first?.platform
+            return
+        }
         if let active = activePlatform, supported.contains(where: { $0.platform == active }) {
             return
         }
-        activePlatform = supported.first?.platform
+        // Default to Aggregate Search whenever 2+ catalog plugins are enabled!
+        activePlatform = supported.count >= 2 ? aggregateSearchKey : supported.first?.platform
     }
 
     func selectType(_ type: MusicSearchType) {
@@ -287,13 +442,17 @@ private final class MusicSearchViewModel: ObservableObject {
         guard let platform = activePlatform else { return }
         hasSearched = true
         clearResults()
-        runSearch(platform: platform, keyword: trimmed, targetPage: 1)
+        if platform == aggregateSearchKey {
+            runAggregateSearch(keyword: trimmed)
+        } else {
+            runSingleSearch(platform: platform, keyword: trimmed, targetPage: 1)
+        }
     }
 
     func loadMore() {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isLoading, !isEnd, let platform = activePlatform else { return }
-        runSearch(platform: platform, keyword: trimmed, targetPage: page + 1)
+        guard !trimmed.isEmpty, !isLoading, !isEnd, let platform = activePlatform, platform != aggregateSearchKey else { return }
+        runSingleSearch(platform: platform, keyword: trimmed, targetPage: page + 1)
     }
 
     private func clearResults() {
@@ -306,7 +465,101 @@ private final class MusicSearchViewModel: ObservableObject {
         errorMessage = nil
     }
 
-    private func runSearch(platform: String, keyword: String, targetPage: Int) {
+    private func runAggregateSearch(keyword: String) {
+        task?.cancel()
+        let supported = pluginManager.enabledCatalogPlugins.filter { $0.supportsSearch(selectedType) }
+        let scope = effectiveAggregateScope(from: supported)
+        let targetPlatforms = supported.map(\.platform).filter { scope.contains($0) }
+        guard !targetPlatforms.isEmpty else {
+            isLoading = false
+            isEnd = true
+            return
+        }
+
+        isLoading = true
+        errorMessage = nil
+        let type = selectedType
+
+        task = Task { [weak self] in
+            guard let self else { return }
+            var songBuckets: [String: [MusicItem]] = [:]
+            var albumBuckets: [String: [MusicAlbum]] = [:]
+            var artistBuckets: [String: [MusicArtist]] = [:]
+            var sheetBuckets: [String: [MusicSheet]] = [:]
+            var anySucceeded = false
+
+            await withTaskGroup(of: (String, [MusicItem], [MusicAlbum], [MusicArtist], [MusicSheet], Bool).self) { group in
+                for platform in targetPlatforms {
+                    group.addTask { [catalog] in
+                        do {
+                            switch type {
+                            case .music, .lyric:
+                                let res = try await catalog.searchSongs(platform: platform, query: keyword, page: 1)
+                                return (platform, res.items, [], [], [], true)
+                            case .album:
+                                let res = try await catalog.searchAlbums(platform: platform, query: keyword, page: 1)
+                                return (platform, [], res.items, [], [], true)
+                            case .artist:
+                                let res = try await catalog.searchArtists(platform: platform, query: keyword, page: 1)
+                                return (platform, [], [], res.items, [], true)
+                            case .sheet:
+                                let res = try await catalog.searchSheets(platform: platform, query: keyword, page: 1)
+                                return (platform, [], [], [], res.items, true)
+                            }
+                        } catch {
+                            return (platform, [], [], [], [], false)
+                        }
+                    }
+                }
+
+                for await (platform, s, al, ar, sh, ok) in group {
+                    if Task.isCancelled { break }
+                    if ok { anySucceeded = true }
+                    songBuckets[platform] = s
+                    albumBuckets[platform] = al
+                    artistBuckets[platform] = ar
+                    sheetBuckets[platform] = sh
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            switch type {
+            case .music, .lyric:
+                self.songs = Self.interleave(order: targetPlatforms, buckets: songBuckets, keyOf: \.key)
+            case .album:
+                self.albums = Self.interleave(order: targetPlatforms, buckets: albumBuckets, keyOf: \.key)
+            case .artist:
+                self.artists = Self.interleave(order: targetPlatforms, buckets: artistBuckets, keyOf: \.key)
+            case .sheet:
+                self.sheets = Self.interleave(order: targetPlatforms, buckets: sheetBuckets, keyOf: \.key)
+            }
+            self.page = 1
+            self.isEnd = true
+            self.isLoading = false
+            if !anySucceeded && self.isEmptyResults {
+                self.errorMessage = NSLocalizedString("music.error.empty", comment: "")
+            }
+            self.task = nil
+        }
+    }
+
+    private static func interleave<T>(order: [String], buckets: [String: [T]], keyOf: (T) -> String) -> [T] {
+        var result: [T] = []
+        var seen = Set<String>()
+        let maxCount = order.map { buckets[$0]?.count ?? 0 }.max() ?? 0
+        for row in 0..<maxCount {
+            for platform in order {
+                guard let items = buckets[platform], row < items.count else { continue }
+                let item = items[row]
+                if seen.insert(keyOf(item)).inserted {
+                    result.append(item)
+                }
+            }
+        }
+        return result
+    }
+
+    private func runSingleSearch(platform: String, keyword: String, targetPage: Int) {
         task?.cancel()
         isLoading = true
         errorMessage = nil

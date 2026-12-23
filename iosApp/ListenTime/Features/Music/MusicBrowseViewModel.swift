@@ -61,7 +61,7 @@ final class MusicBrowseViewModel: ObservableObject {
     }
 
     func supportingPlugins(for mode: MusicBrowseMode) -> [InstalledPlugin] {
-        pluginManager.enabledPlugins.filter { $0.supportsMethod(mode.requiredMethod) }
+        pluginManager.enabledCatalogPlugins.filter { $0.supportsMethod(mode.requiredMethod) }
     }
 
     func activePlugin(for mode: MusicBrowseMode) -> InstalledPlugin? {

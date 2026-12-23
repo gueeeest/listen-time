@@ -107,7 +107,7 @@
 "music.mode.recommend" = "推荐";
 "music.mode.rankings" = "榜单";
 "music.empty.title" = "尚未安装音乐插件";
-"music.empty.desc" = "导入兼容 MusicFree 的插件或订阅链接后，即可浏览歌单、榜单、搜索并播放音乐。";
+"music.empty.desc" = "导入兼容 MusicFree / 洛雪 (LX) / 澜音 (Ceru) 的插件或订阅链接后，即可浏览歌单、榜单、聚合搜索并播放音乐。";
 "music.import_plugin" = "导入音乐插件";
 "music.unsupported" = "当前已启用的插件暂不支持此功能，可在插件管理中添加或启用其他音源。";
 "music.tags.title" = "歌单分类";
@@ -115,6 +115,8 @@
 "music.search.title" = "音乐搜索";
 "music.search.placeholder" = "搜索歌曲、歌手、专辑或歌单";
 "music.search.hint" = "输入关键词并点击搜索";
+"music.search.aggregate" = "聚合";
+"music.search.aggregate_scope" = "聚合搜索范围";
 "music.search.songs" = "单曲";
 "music.search.albums" = "专辑";
 "music.search.artists" = "歌手";
@@ -139,9 +141,9 @@
 "plugins.title" = "音乐插件";
 "plugins.manage" = "插件管理";
 "plugins.installed" = "已安装插件";
-"plugins.empty_hint" = "支持导入单个 .js 插件链接、MusicFree .json 订阅链接或本地 .js 文件。";
+"plugins.empty_hint" = "支持导入 MusicFree (.js/.json)、洛雪 LX (.js) 与澜音 Ceru (.crp/.js) 音源链接或本地文件。";
 "plugins.import_url" = "从链接导入插件";
-"plugins.import_url.hint" = "支持 .js 单插件直链或包含 plugins 列表的 .json 订阅链接";
+"plugins.import_url.hint" = "支持 .js / .cjs / .crp 插件直链或包含 plugins 列表的 .json 订阅链接";
 "plugins.import_file" = "从本地文件导入";
 "plugins.import_submit" = "开始导入";
 "plugins.save_subscription" = "同时保存为订阅";
@@ -161,6 +163,12 @@
 "plugins.cap.sheets" = "歌单";
 "plugins.cap.rankings" = "榜单";
 "plugins.cap.lyrics" = "歌词";
+"plugins.cap.comments" = "评论";
+"plugins.role.resolver" = "解析源";
+"plugins.routing.section" = "播放解析路由";
+"plugins.routing.default_resolver" = "默认解析源";
+"plugins.routing.auto" = "自动（优先曲库/默认）";
+"plugins.routing.cross_fallback" = "跨源智能兜底";
 "plugins.progress.fetching" = "正在解析插件链接…";
 "plugins.progress.item" = "正在导入 (%d/%d)：%@";
 "plugins.progress.done" = "处理完成 (%d/%d)";
@@ -217,7 +225,7 @@
 "settings.language.system_hint" = "系统设置";
 "settings.backup.title" = "备份与恢复";
 "settings.backup.subtitle" = "导出/导入收藏、订阅与设置";
-"settings.backup.hint" = "备份包含本地偏好设置、我喜欢的音乐、收藏歌单、最近播放和音乐插件订阅链接（不含喜马拉雅登录凭据）。";
+"settings.backup.hint" = "备份包含本地偏好设置、我喜欢的音乐、收藏歌单、最近播放、已安装音乐插件脚本、路由配置与订阅链接（不含喜马拉雅登录凭据）。";
 "settings.backup.export" = "导出备份文件 (.json)";
 "settings.backup.import" = "从备份文件恢复 (.json)";
 "settings.backup.export_ok" = "备份文件已导出。";
@@ -226,3 +234,21 @@
 "settings.about.links" = "项目信息";
 "settings.about.upstream" = "原版开源仓库 (marckuku/listen-time)";
 "settings.about.ios_repo" = "当前 iOS 移植仓库 (gueeeest/listen-time)";
+
+"comments.title" = "评论";
+"comments.title_count" = "评论 (%d)";
+"comments.reviews_short" = "评价";
+"comments.album_reviews" = "专辑评价";
+"comments.sort.hot" = "最热";
+"comments.sort.newest" = "最新";
+"comments.empty" = "暂无评论";
+"comments.rating_count" = "%d 人评分";
+"comments.total_count" = "共 %d 条评价";
+"comments.anonymous" = "匿名用户";
+"comments.featured_badge" = "精选";
+"comments.view_replies" = "查看 %d 条回复";
+"comments.replies_title" = "回复详情";
+"comments.compose_placeholder" = "写下你的评论…";
+"comments.send" = "发送";
+"comments.login_to_post" = "登录喜马拉雅账号后可发表评论与点赞";
+"comments.music_unsupported" = "当前音源插件暂不支持获取歌曲评论";

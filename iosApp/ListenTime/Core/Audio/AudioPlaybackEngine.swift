@@ -54,6 +54,7 @@ final class AudioPlaybackEngine: ObservableObject {
     @Published private(set) var musicQueue: [MusicItem] = []
     @Published private(set) var musicIndex: Int = -1
     @Published private(set) var currentSong: MusicItem?
+    @Published private(set) var activeResolverPlatform: String?
     @Published private(set) var musicQuality: String = "standard"
     @Published private(set) var currentLyrics: [LyricLine] = []
     @Published private(set) var isLoadingLyrics: Bool = false
@@ -130,8 +131,17 @@ final class AudioPlaybackEngine: ObservableObject {
 
     func play(tracks: [Track], startAt index: Int, skip: SavedAlbumSkip? = nil) {
         guard tracks.indices.contains(index) else { return }
+        let target = tracks[index]
+        // Anti-replay: tapping the already-loaded episode keeps current position & resumes if paused.
+        if activeKind == .audiobook, currentTrack?.id == target.id, errorMessage == nil, currentAuthorization != nil {
+            queue = tracks
+            currentIndex = index
+            if !isPlaying { resume() }
+            return
+        }
         activeKind = .audiobook
         currentSong = nil
+        activeResolverPlatform = nil
         currentMusicSource = nil
         currentLyrics = []
         lyricTask?.cancel()
@@ -147,13 +157,29 @@ final class AudioPlaybackEngine: ObservableObject {
 
     func playMusic(songs: [MusicItem], startAt index: Int, quality: String? = nil) {
         guard songs.indices.contains(index) else { return }
-        musicQuality = quality ?? settings.defaultMusicQuality
+        let target = songs[index]
+        let desiredQuality = quality ?? settings.defaultMusicQuality
+        // Anti-replay: tapping the already-loaded song keeps position & resumes if paused.
+        if activeKind == .music, currentSong?.key == target.key, errorMessage == nil, currentMusicSource != nil, musicQuality == desiredQuality {
+            musicQueue = songs
+            musicIndex = index
+            if !isPlaying { resume() }
+            return
+        }
+        musicQuality = desiredQuality
         activeKind = .music
         currentTrack = nil
         currentAuthorization = nil
         musicQueue = songs
         musicIndex = index
         loadCurrentSong()
+    }
+
+    func switchSongResolver(_ resolverPlatform: String?) {
+        guard activeKind == .music, let song = currentSong else { return }
+        musicCatalog.setSongResolverOverride(songKey: song.key, resolverPlatform: resolverPlatform)
+        let resumeAt = positionSeconds
+        loadCurrentSong(initialSeek: resumeAt)
     }
 
     func applyChosenLyric(_ source: LyricSource) {
@@ -404,6 +430,7 @@ final class AudioPlaybackEngine: ObservableObject {
         meterTask?.cancel()
 
         currentSong = song
+        activeResolverPlatform = nil
         currentMusicSource = nil
         currentLyrics = []
         isLoadingLyrics = true
@@ -413,16 +440,6 @@ final class AudioPlaybackEngine: ObservableObject {
         errorMessage = nil
         positionSeconds = initialSeek
         durationSeconds = song.durationSeconds
-
-        // Fetch lyrics concurrently without blocking audio playback.
-        let shouldAutoComplete = settings.autoCompleteLyrics
-        lyricTask = Task { [weak self] in
-            guard let self else { return }
-            let source = await self.musicCatalog.fetchLyric(song: song, autoComplete: shouldAutoComplete)
-            guard !Task.isCancelled else { return }
-            self.currentLyrics = parseLrc(source?.rawLrc)
-            self.isLoadingLyrics = false
-        }
 
         libraryStore.recordSong(song)
 
@@ -434,7 +451,24 @@ final class AudioPlaybackEngine: ObservableObject {
             let resolved = await self.resolveMusicWithFallback(song: song, preferredQuality: self.musicQuality)
             guard !Task.isCancelled else { return }
 
-            guard let source = resolved, let url = URL(string: source.url) else {
+            let activeResolver = resolved?.resolverPlatform
+            self.activeResolverPlatform = activeResolver
+
+            // Fetch lyrics once active resolver is known so LX/Ceru resolvers can supply lyrics too.
+            let shouldAutoComplete = self.settings.autoCompleteLyrics
+            self.lyricTask = Task { [weak self] in
+                guard let self else { return }
+                let source = await self.musicCatalog.fetchLyric(
+                    song: song,
+                    activeResolverPlatform: activeResolver,
+                    autoComplete: shouldAutoComplete
+                )
+                guard !Task.isCancelled else { return }
+                self.currentLyrics = parseLrc(source?.rawLrc)
+                self.isLoadingLyrics = false
+            }
+
+            guard let source = resolved?.source, let url = URL(string: source.url) else {
                 self.failPlayback(message: NSLocalizedString("music.error.no_source", comment: ""))
                 return
             }
@@ -464,16 +498,11 @@ final class AudioPlaybackEngine: ObservableObject {
         }
     }
 
-    private func resolveMusicWithFallback(song: MusicItem, preferredQuality: String) async -> ResolvedMediaSource? {
+    private func resolveMusicWithFallback(song: MusicItem, preferredQuality: String) async -> (source: ResolvedMediaSource, resolverPlatform: String?)? {
         let fallbackOrder = [preferredQuality, "standard", "high", "low", "super"]
-        var tried = Set<String>()
-        for q in fallbackOrder where tried.insert(q).inserted {
-            if Task.isCancelled { return nil }
-            if let source = await musicCatalog.resolveMediaSource(song: song, quality: q) {
-                return source
-            }
-        }
-        return nil
+        var seen = Set<String>()
+        let ordered = fallbackOrder.filter { seen.insert($0).inserted }
+        return await musicCatalog.resolveMediaSource(song: song, qualities: ordered)
     }
 
     // MARK: - Helpers

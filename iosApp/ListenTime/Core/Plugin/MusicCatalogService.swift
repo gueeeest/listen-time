@@ -2,18 +2,21 @@ import Foundation
 
 struct LyricSearchTarget: Identifiable, Equatable, Hashable {
     let platform: String
+    let displayName: String
     let searchType: MusicSearchType
 
     var id: String { "\(platform)::\(searchType.rawValue)" }
 }
 
-/// High-level MusicFree catalog, media source resolution, and upgraded lyric pipeline mirroring
-/// upstream v0.2.5 (`chosen` -> `cache` -> `own plugin` -> `alternative` -> `cross-source smart match` + manual search).
+/// High-level multi-protocol (MusicFree + LX + Ceru) catalog, playback resolver routing,
+/// stream failover, upgraded lyric pipeline, and music comments service.
 @MainActor
 final class MusicCatalogService {
     private static let defaultTagTitle = "默认"
     private static let maxCachedSongs = 400
-    private static let maxCrossLyricPlugins = 4
+    private static let maxCrossPlugins = 4
+    private static let crossMatchThreshold = 0.62
+    private static let maxCommentDepth = 4
 
     private let manager: PluginManager
     private let cacheURL: URL
@@ -21,6 +24,7 @@ final class MusicCatalogService {
     private var mediaCache: [String: [String: ResolvedMediaSource]] = [:]
     private var lyricCache: [String: LyricSource] = [:]
     private var chosenLyrics: [String: LyricSource] = [:]
+    private var songResolverOverrides: [String: String] = [:]
 
     init(manager: PluginManager) {
         self.manager = manager
@@ -165,34 +169,181 @@ final class MusicCatalogService {
         return PluginPage(items: items, isEnd: root.isEndFlag)
     }
 
-    // MARK: - Media Source Resolution
+    // MARK: - Multi-Protocol Playback Resolution & Routing
 
-    func resolveMediaSource(song: MusicItem, quality: String = "standard") async -> ResolvedMediaSource? {
-        guard let own = manager.installedPlugin(for: song.platform), own.enabled else { return nil }
-        let cacheControl = own.info.cacheControl
-        if cacheControl == "cache", let cached = mediaCache[song.key]?[quality] {
+    func setSongResolverOverride(songKey: String, resolverPlatform: String?) {
+        if let resolverPlatform, !resolverPlatform.isEmpty {
+            songResolverOverrides[songKey] = resolverPlatform
+        } else {
+            songResolverOverrides.removeValue(forKey: songKey)
+        }
+    }
+
+    func songResolverOverride(songKey: String) -> String? {
+        songResolverOverrides[songKey]
+    }
+
+    func availableResolvers(for song: MusicItem) -> [InstalledPlugin] {
+        let installed = manager.enabledPlugins
+        let own = installed.first { $0.platform == song.platform }
+        guard let key = inferMusicPlatformKey(song: song, plugin: own) else { return [] }
+        return installed.filter { plugin in
+            plugin.platform != song.platform &&
+            plugin.supportsMethod("getMediaSource") &&
+            plugin.matchesPlatformKey(key)
+        }
+    }
+
+    func resolveMediaSource(
+        song: MusicItem,
+        qualities: [String]
+    ) async -> (source: ResolvedMediaSource, resolverPlatform: String?)? {
+        let installed = manager.enabledPlugins
+        let own = installed.first { $0.platform == song.platform }
+        let platformKey = inferMusicPlatformKey(song: song, plugin: own)
+        let config = manager.routing
+        let override = songResolverOverrides[song.key]
+        let candidates = buildResolverCandidates(
+            song: song,
+            own: own,
+            installed: installed,
+            platformKey: platformKey,
+            config: config,
+            override: override
+        )
+        let cacheControl = own?.info.cacheControl ?? "no-cache"
+
+        // Tier 1 & 2: External resolver chain + song's own plugin across requested qualities.
+        for candidate in candidates {
+            for quality in qualities {
+                if Task.isCancelled { return nil }
+                if let resolved = await resolveFromCandidate(
+                    candidate: candidate,
+                    song: song,
+                    quality: quality,
+                    platformKey: platformKey,
+                    cacheControl: cacheControl
+                ) {
+                    let resolverId = candidate.platform == song.platform ? nil : candidate.platform
+                    return (resolved, resolverId)
+                }
+            }
+        }
+
+        // Tier 3: Universal cross-source smart match across other enabled catalog plugins.
+        if override == nil,
+           config.crossSourceFallback,
+           !isPrivateOrDirectTrack(song),
+           !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let cross = await resolveCrossSource(song: song, qualities: qualities, installed: installed, config: config) {
+                return cross
+            }
+        }
+
+        return nil
+    }
+
+    private func buildResolverCandidates(
+        song: MusicItem,
+        own: InstalledPlugin?,
+        installed: [InstalledPlugin],
+        platformKey: String?,
+        config: ResolverRoutingConfig,
+        override: String?
+    ) -> [InstalledPlugin] {
+        var result: [InstalledPlugin] = []
+        var seen = Set<String>()
+
+        func append(_ plugin: InstalledPlugin?) {
+            guard let plugin, plugin.enabled, seen.insert(plugin.platform).inserted else { return }
+            result.append(plugin)
+        }
+
+        // 1. Session override from player
+        if let override {
+            if override == ResolverRoutingConfig.routeOwn {
+                append(own)
+                return result
+            }
+            if let picked = installed.first(where: { $0.platform == override && $0.supportsMethod("getMediaSource") }) {
+                append(picked)
+            }
+            append(own)
+            return result
+        }
+
+        // 2. Per-source configured route
+        if let key = platformKey, let route = config.sourceRoutes[key] {
+            if route == ResolverRoutingConfig.routeOwn {
+                append(own)
+            } else {
+                append(installed.first { $0.platform == route && $0.supportsMethod("getMediaSource") })
+            }
+        }
+
+        // 3. Per-plugin alternative source
+        if let altName = own?.meta.alternative {
+            append(installed.first { $0.platform == altName && $0.supportsMethod("getMediaSource") })
+        }
+
+        // 4. Global default resolver (if it supports this platform key)
+        if let key = platformKey, let defaultRes = config.defaultResolver {
+            if let res = installed.first(where: {
+                $0.platform == defaultRes && $0.supportsMethod("getMediaSource") && $0.matchesPlatformKey(key)
+            }) {
+                append(res)
+            }
+        }
+
+        // 5. Other dedicated resolver plugins (LX / Ceru resolvers) matching this platform key
+        if let key = platformKey {
+            for plugin in installed where plugin.isResolver && plugin.supportsMethod("getMediaSource") && plugin.matchesPlatformKey(key) {
+                append(plugin)
+            }
+        }
+
+        // 6. Song's own catalog plugin
+        append(own)
+
+        // 7. Backup same-platform catalog plugins that can resolve media
+        if let key = platformKey {
+            for plugin in installed where plugin.supportsMethod("getMediaSource") && plugin.matchesPlatformKey(key) {
+                append(plugin)
+            }
+        }
+
+        return result
+    }
+
+    private func resolveFromCandidate(
+        candidate: InstalledPlugin,
+        song: MusicItem,
+        quality: String,
+        platformKey: String?,
+        cacheControl: String
+    ) async -> ResolvedMediaSource? {
+        let cacheKey = "\(song.key)::\(candidate.platform)"
+        if cacheControl == "cache", let cached = mediaCache[cacheKey]?[quality] {
             return cached
         }
 
-        let parser: InstalledPlugin
-        if let altName = own.meta.alternative,
-           let alt = manager.installedPlugin(for: altName),
-           alt.enabled,
-           alt.supportsMethod("getMediaSource") {
-            parser = alt
-        } else {
-            parser = own
-        }
-
-        if !parser.supportsMethod("getMediaSource") {
+        if !candidate.supportsMethod("getMediaSource") {
             let directUrl = song.qualityUrl(quality) ?? song.raw.nonEmptyText("url")
             return directUrl.map { authorizedSource(url: $0, headers: [:], quality: quality) }
         }
 
+        var args: [JSONValue] = [.object(song.raw), .string(quality)]
+        if candidate.protocolType == .lx, let key = platformKey {
+            let exactKey = candidate.info.resolverSources.keys.first {
+                normalizePlatformKey($0) == key || $0.caseInsensitiveCompare(key) == .orderedSame
+            } ?? key
+            args.append(.string(exactKey))
+        }
+
         for attempt in 0..<2 {
             do {
-                guard let host = manager.host(for: parser.platform) else { return nil }
-                let reply = try await host.call(method: "getMediaSource", args: [.object(song.raw), .string(quality)])
+                guard let host = manager.host(for: candidate.platform) else { return nil }
+                let reply = try await host.call(method: "getMediaSource", args: args)
                 let urlString: String?
                 var headers: [String: String] = [:]
                 if let obj = reply?.objectValue {
@@ -207,13 +358,13 @@ final class MusicCatalogService {
                         headers["User-Agent"] = ua
                     }
                 } else {
-                    urlString = song.qualityUrl(quality)
+                    urlString = candidate.platform == song.platform ? song.qualityUrl(quality) : nil
                 }
 
                 guard let finalUrl = urlString, !finalUrl.isEmpty else { return nil }
                 let source = authorizedSource(url: finalUrl, headers: headers, quality: quality)
                 if cacheControl != "no-store" {
-                    saveCachedSource(source, for: song.key)
+                    saveCachedSource(source, for: cacheKey)
                 }
                 return source
             } catch is CancellationError {
@@ -227,24 +378,81 @@ final class MusicCatalogService {
         return nil
     }
 
-    // MARK: - Upgraded Lyrics Pipeline (v0.2.5)
+    private func resolveCrossSource(
+        song: MusicItem,
+        qualities: [String],
+        installed: [InstalledPlugin],
+        config: ResolverRoutingConfig
+    ) async -> (source: ResolvedMediaSource, resolverPlatform: String?)? {
+        let searchers = installed.filter { plugin in
+            plugin.isCatalog &&
+            plugin.platform != song.platform &&
+            plugin.supportsSearch(.music)
+        }.prefix(Self.maxCrossPlugins)
 
-    /// Plugins available for manual lyric search: dedicated `lyric` search plugins first,
-    /// followed by all enabled plugins supporting `getLyric` + `search(music)`.
+        guard !searchers.isEmpty else { return nil }
+        let firstArtist = splitMusicArtists(song.artist).first ?? ""
+        let query = [song.title.trimmingCharacters(in: .whitespacesAndNewlines), firstArtist]
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !query.isEmpty else { return nil }
+
+        var scored: [(MusicItem, Double)] = []
+        for plugin in searchers {
+            if Task.isCancelled { return nil }
+            guard let page = try? await searchSongs(platform: plugin.platform, query: query, page: 1) else { continue }
+            for cand in page.items {
+                let score = scoreTrackMatch(target: song, candidate: cand)
+                if score >= Self.crossMatchThreshold {
+                    scored.append((cand, score))
+                }
+            }
+        }
+
+        for (cand, _) in scored.sorted(by: { $0.1 > $1.1 }).prefix(3) {
+            if Task.isCancelled { return nil }
+            let own = installed.first { $0.platform == cand.platform }
+            let key = inferMusicPlatformKey(song: cand, plugin: own)
+            let subCandidates = buildResolverCandidates(
+                song: cand,
+                own: own,
+                installed: installed,
+                platformKey: key,
+                config: config,
+                override: nil
+            )
+            for candidate in subCandidates {
+                for q in qualities {
+                    if let resolved = await resolveFromCandidate(
+                        candidate: candidate,
+                        song: cand,
+                        quality: q,
+                        platformKey: key,
+                        cacheControl: "no-store"
+                    ) {
+                        return (resolved, candidate.platform)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Upgraded Lyrics Pipeline (v0.2.5+)
+
     func lyricSearchTargets() -> [LyricSearchTarget] {
-        let enabled = manager.enabledPlugins.filter { $0.supportsMethod("search") }
+        let enabled = manager.enabledCatalogPlugins.filter { $0.supportsMethod("search") }
         let dedicated = enabled
             .filter { $0.supportsSearch(.lyric) }
-            .map { LyricSearchTarget(platform: $0.platform, searchType: .lyric) }
+            .map { LyricSearchTarget(platform: $0.platform, displayName: $0.displayName, searchType: .lyric) }
         let dedicatedSet = Set(dedicated.map(\.platform))
         let fallback = enabled
             .filter { !dedicatedSet.contains($0.platform) && $0.supportsMethod("getLyric") && $0.supportsSearch(.music) }
-            .map { LyricSearchTarget(platform: $0.platform, searchType: .music) }
+            .map { LyricSearchTarget(platform: $0.platform, displayName: $0.displayName, searchType: .music) }
         return dedicated + fallback
     }
 
-    /// Resolves lyrics in order: user-chosen -> cache -> own plugin -> alternative plugin -> cross-source smart match.
-    func fetchLyric(song: MusicItem, autoComplete: Bool = true) async -> LyricSource? {
+    func fetchLyric(song: MusicItem, activeResolverPlatform: String? = nil, autoComplete: Bool = true) async -> LyricSource? {
         if let chosen = chosenLyrics[song.key], chosen.hasDisplayableLines {
             return chosen
         }
@@ -252,28 +460,42 @@ final class MusicCatalogService {
             return cached
         }
 
+        let own = manager.installedPlugin(for: song.platform)
+        let sourceKey = inferMusicPlatformKey(song: song, plugin: own)
+
         // 1. Song's own plugin
-        if let ownFound = await fetchLyricDirect(platform: song.platform, song: song), ownFound.hasDisplayableLines {
+        if let ownFound = await fetchLyricDirect(platform: song.platform, song: song, platformKey: sourceKey), ownFound.hasDisplayableLines {
             lyricCache[song.key] = ownFound
             return ownFound
         }
 
-        // 2. Alternative resolver plugin (if configured & supports getLyric)
-        if let own = manager.installedPlugin(for: song.platform),
-           let altName = own.meta.alternative,
+        // 2. Active playback resolver (e.g. LX script supporting `lyric`)
+        if let resolver = activeResolverPlatform,
+           resolver != song.platform,
+           let resPlugin = manager.installedPlugin(for: resolver),
+           resPlugin.enabled,
+           resPlugin.supportsMethod("getLyric"),
+           let resFound = await fetchLyricDirect(platform: resolver, song: song, platformKey: sourceKey),
+           resFound.hasDisplayableLines {
+            lyricCache[song.key] = resFound
+            return resFound
+        }
+
+        // 3. Alternative resolver plugin
+        if let altName = own?.meta.alternative,
            altName != song.platform,
            let alt = manager.installedPlugin(for: altName),
            alt.enabled,
            alt.supportsMethod("getLyric"),
-           let altFound = await fetchLyricDirect(platform: altName, song: song),
+           let altFound = await fetchLyricDirect(platform: altName, song: song, platformKey: sourceKey),
            altFound.hasDisplayableLines {
             lyricCache[song.key] = altFound
             return altFound
         }
 
-        // 3. Cross-source smart auto-completion across other enabled plugins
-        if autoComplete, !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if let cross = await fetchCrossSourceLyric(for: song), cross.hasDisplayableLines {
+        // 4. Cross-source smart auto-completion
+        if autoComplete, !isPrivateOrDirectTrack(song), !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let cross = await fetchCrossSourceLyric(for: song, sourceKey: sourceKey), cross.hasDisplayableLines {
                 lyricCache[song.key] = cross
                 return cross
             }
@@ -282,13 +504,14 @@ final class MusicCatalogService {
         return nil
     }
 
-    /// Permanently binds the lyric of `match` (from manual lyric search) to `song`.
     func chooseLyric(for song: MusicItem, from match: MusicItem) async -> LyricSource? {
         let found: LyricSource?
         if let cached = lyricCache[match.key], cached.hasDisplayableLines {
             found = cached
         } else {
-            found = await fetchLyricDirect(platform: match.platform, song: match)
+            let own = manager.installedPlugin(for: match.platform)
+            let key = inferMusicPlatformKey(song: match, plugin: own)
+            found = await fetchLyricDirect(platform: match.platform, song: match, platformKey: key)
         }
         guard let valid = found, valid.hasDisplayableLines else { return nil }
         chosenLyrics[song.key] = valid
@@ -296,6 +519,52 @@ final class MusicCatalogService {
         saveChosenLyrics()
         return valid
     }
+
+    // MARK: - Music Comments
+
+    func supportsComments(platform: String) -> Bool {
+        guard let plugin = manager.installedPlugin(for: platform) else { return false }
+        return plugin.enabled && plugin.supportsMethod("getMusicComments")
+    }
+
+    func fetchMusicComments(song: MusicItem, page: Int) async throws -> PluginPage<MusicComment> {
+        guard let host = manager.host(for: song.platform) else {
+            throw PluginCallError.unavailable
+        }
+        guard let reply = try await host.call(method: "getMusicComments", args: [.object(song.raw), .number(Double(page))]),
+              let root = reply.objectValue else {
+            throw PluginCallError.empty
+        }
+        let items = root.array("data").enumerated().compactMap { idx, el in
+            parseComment(el, fallbackId: "\(page)-\(idx)", depth: 0)
+        }
+        return PluginPage(items: items, isEnd: root.isEndFlag)
+    }
+
+    private func parseComment(_ element: JSONValue, fallbackId: String, depth: Int) -> MusicComment? {
+        guard let raw = element.objectValue,
+              let text = raw.nonEmptyText("comment") else { return nil }
+        let replies: [MusicComment]
+        if depth >= Self.maxCommentDepth {
+            replies = []
+        } else {
+            replies = raw.array("replies").enumerated().compactMap { idx, child in
+                parseComment(child, fallbackId: "\(fallbackId)-r\(idx)", depth: depth + 1)
+            }
+        }
+        return MusicComment(
+            id: raw.nonEmptyText("id") ?? fallbackId,
+            nickName: raw.text("nickName") ?? "",
+            avatar: raw.nonEmptyText("avatar"),
+            comment: text,
+            like: raw["like"]?.int64Value,
+            createAt: raw["createAt"]?.int64Value,
+            location: raw.nonEmptyText("location"),
+            replies: replies
+        )
+    }
+
+    // MARK: - Cache Helpers
 
     func clearCaches() {
         mediaCache.removeAll()
@@ -312,16 +581,20 @@ final class MusicCatalogService {
         mediaCache.count
     }
 
-    private func fetchCrossSourceLyric(for song: MusicItem) async -> LyricSource? {
-        let searchers = manager.enabledPlugins.filter { plugin in
+    private func fetchCrossSourceLyric(for song: MusicItem, sourceKey: String?) async -> LyricSource? {
+        let searchers = manager.enabledCatalogPlugins.filter { plugin in
             plugin.platform != song.platform &&
             plugin.supportsMethod("getLyric") &&
-            plugin.supportsMethod("search") &&
             plugin.supportsSearch(.music)
-        }.prefix(Self.maxCrossLyricPlugins)
+        }.sorted { a, b in
+            let aMatch = sourceKey != nil && a.matchesPlatformKey(sourceKey!)
+            let bMatch = sourceKey != nil && b.matchesPlatformKey(sourceKey!)
+            if aMatch != bMatch { return aMatch }
+            return false
+        }.prefix(Self.maxCrossPlugins)
 
         guard !searchers.isEmpty else { return nil }
-        let firstArtist = splitFirstArtist(song.artist)
+        let firstArtist = splitMusicArtists(song.artist).first ?? ""
         let query = [song.title.trimmingCharacters(in: .whitespacesAndNewlines), firstArtist]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
@@ -334,28 +607,35 @@ final class MusicCatalogService {
                 continue
             }
             for cand in page.items {
-                let score = scoreMatch(target: song, candidate: cand)
-                if score >= 0.55 {
+                let score = scoreTrackMatch(target: song, candidate: cand)
+                if score >= Self.crossMatchThreshold {
                     scoredCandidates.append((cand, score))
                 }
             }
         }
 
-        let top = scoredCandidates.sorted { $0.1 > $1.1 }.prefix(3)
-        for (cand, _) in top {
+        for (cand, _) in scoredCandidates.sorted(by: { $0.1 > $1.1 }).prefix(3) {
             if Task.isCancelled { return nil }
-            if let found = await fetchLyricDirect(platform: cand.platform, song: cand), found.hasDisplayableLines {
+            if let found = await fetchLyricDirect(platform: cand.platform, song: cand, platformKey: nil), found.hasDisplayableLines {
                 return found
             }
         }
         return nil
     }
 
-    private func fetchLyricDirect(platform: String, song: MusicItem) async -> LyricSource? {
-        guard let host = manager.host(for: platform) else {
+    private func fetchLyricDirect(platform: String, song: MusicItem, platformKey: String?) async -> LyricSource? {
+        guard let plugin = manager.installedPlugin(for: platform), plugin.enabled,
+              let host = manager.host(for: platform) else {
             return await fallbackEmbeddedLyric(song)
         }
-        let reply = try? await host.call(method: "getLyric", args: [.object(song.raw)])
+        var args: [JSONValue] = [.object(song.raw)]
+        if plugin.protocolType == .lx, let key = platformKey {
+            let exactKey = plugin.info.resolverSources.keys.first {
+                normalizePlatformKey($0) == key || $0.caseInsensitiveCompare(key) == .orderedSame
+            } ?? key
+            args.append(.string(exactKey))
+        }
+        let reply = try? await host.call(method: "getLyric", args: args)
         guard let obj = reply?.objectValue else {
             return await fallbackEmbeddedLyric(song)
         }
@@ -385,45 +665,6 @@ final class MusicCatalogService {
             return source.isEmpty ? nil : source
         }
         return nil
-    }
-
-    private func normalizeText(_ s: String) -> String {
-        s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
-            .filter { !$0.isWhitespace && !$0.isPunctuation }
-    }
-
-    private func splitFirstArtist(_ artist: String) -> String {
-        let separators = CharacterSet(charactersIn: "&、/,，")
-        return artist
-            .components(separatedBy: separators)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty } ?? ""
-    }
-
-    private func scoreMatch(target: MusicItem, candidate: MusicItem) -> Double {
-        let tTitle = normalizeText(target.title)
-        let cTitle = normalizeText(candidate.title)
-        guard !tTitle.isEmpty, !cTitle.isEmpty else { return 0 }
-
-        var score: Double = 0
-        if tTitle == cTitle {
-            score += 0.65
-        } else if cTitle.contains(tTitle) || tTitle.contains(cTitle) {
-            score += 0.45
-        } else {
-            return 0
-        }
-
-        let tArtist = normalizeText(splitFirstArtist(target.artist))
-        let cArtist = normalizeText(candidate.artist)
-        if !tArtist.isEmpty && !cArtist.isEmpty {
-            if cArtist.contains(tArtist) || tArtist.contains(cArtist) {
-                score += 0.35
-            }
-        } else {
-            score += 0.15
-        }
-        return score
     }
 
     // MARK: - Private Helpers

@@ -97,7 +97,7 @@ private struct MusicHostView: View {
                             vm.selectSource(plugin.platform)
                         } label: {
                             HStack {
-                                Text(plugin.platform)
+                                Text(plugin.displayName)
                                 if plugin.platform == active.platform {
                                     Image(systemName: "checkmark")
                                 }
@@ -106,7 +106,7 @@ private struct MusicHostView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(active.platform)
+                        Text(active.displayName)
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
@@ -120,7 +120,7 @@ private struct MusicHostView: View {
                 }
             }
 
-            if !pluginManager.enabledPlugins.isEmpty {
+            if !pluginManager.enabledCatalogPlugins.isEmpty {
                 NavigationLink {
                     MusicSearchView()
                 } label: {

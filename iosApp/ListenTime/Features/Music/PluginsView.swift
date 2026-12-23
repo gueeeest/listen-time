@@ -100,6 +100,32 @@ private struct PluginsHostView: View {
                 }
             }
 
+            if !manager.plugins.isEmpty {
+                Section(NSLocalizedString("plugins.routing.section", comment: "")) {
+                    let resolvers = manager.enabledResolverPlugins
+                    Picker(
+                        NSLocalizedString("plugins.routing.default_resolver", comment: ""),
+                        selection: Binding(
+                            get: { manager.routing.defaultResolver ?? "" },
+                            set: { manager.setDefaultResolver($0.isEmpty ? nil : $0) }
+                        )
+                    ) {
+                        Text(NSLocalizedString("plugins.routing.auto", comment: "")).tag("")
+                        ForEach(resolvers) { res in
+                            Text("\(res.displayName) (\(res.protocolType.badgeLabel))").tag(res.platform)
+                        }
+                    }
+
+                    Toggle(
+                        NSLocalizedString("plugins.routing.cross_fallback", comment: ""),
+                        isOn: Binding(
+                            get: { manager.routing.crossSourceFallback },
+                            set: { manager.setCrossSourceFallback($0) }
+                        )
+                    )
+                }
+            }
+
             Section(NSLocalizedString("plugins.installed", comment: "")) {
                 if manager.plugins.isEmpty {
                     Text(NSLocalizedString("plugins.empty_hint", comment: ""))
@@ -143,7 +169,7 @@ private struct PluginsHostView: View {
         }
         .fileImporter(
             isPresented: $showFileImporter,
-            allowedContentTypes: [UTType.javaScript, UTType.json, UTType.plainText],
+            allowedContentTypes: [UTType.javaScript, UTType.json, UTType.plainText, UTType.data],
             allowsMultipleSelection: true
         ) { result in
             handleFileImport(result)
@@ -155,8 +181,24 @@ private struct PluginsHostView: View {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(plugin.platform)
+                        Text(plugin.displayName)
                             .font(.headline)
+                        Text(plugin.protocolType.badgeLabel)
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(protocolTint(plugin.protocolType).opacity(0.16))
+                            .foregroundColor(protocolTint(plugin.protocolType))
+                            .clipShape(Capsule())
+                        if plugin.isResolver {
+                            Text(NSLocalizedString("plugins.role.resolver", comment: ""))
+                                .font(.system(size: 10, weight: .medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.15))
+                                .foregroundColor(.orange)
+                                .clipShape(Capsule())
+                        }
                         if let version = plugin.info.version, !version.isEmpty {
                             Text("v\(version)")
                                 .font(.caption2)
@@ -237,12 +279,25 @@ private struct PluginsHostView: View {
         .padding(.vertical, 4)
     }
 
+    private func protocolTint(_ proto: PluginProtocol) -> Color {
+        switch proto {
+        case .musicFree: return .accentColor
+        case .lx: return .teal
+        case .ceru: return .purple
+        }
+    }
+
     private func capabilityBadges(for plugin: InstalledPlugin) -> some View {
         var tags: [String] = []
         if plugin.supportsMethod("search") { tags.append(NSLocalizedString("plugins.cap.search", comment: "")) }
         if plugin.supportsMethod("getRecommendSheetsByTag") { tags.append(NSLocalizedString("plugins.cap.sheets", comment: "")) }
         if plugin.supportsMethod("getTopLists") { tags.append(NSLocalizedString("plugins.cap.rankings", comment: "")) }
         if plugin.supportsMethod("getLyric") { tags.append(NSLocalizedString("plugins.cap.lyrics", comment: "")) }
+        if plugin.supportsMethod("getMusicComments") { tags.append(NSLocalizedString("plugins.cap.comments", comment: "")) }
+        if !plugin.info.resolverSources.isEmpty {
+            let srcKeys = plugin.info.resolverSources.keys.sorted().joined(separator: "/")
+            tags.append(srcKeys)
+        }
         return HStack(spacing: 5) {
             ForEach(tags, id: \.self) { tag in
                 Text(tag)
@@ -519,7 +574,7 @@ private struct PluginAlternativeSheet: View {
                         dismiss()
                     } label: {
                         HStack {
-                            Text(candidate.platform)
+                            Text("\(candidate.displayName) (\(candidate.protocolType.badgeLabel))")
                             Spacer()
                             if plugin.meta.alternative == candidate.platform {
                                 Image(systemName: "checkmark").foregroundColor(.accentColor)

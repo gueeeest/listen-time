@@ -51,8 +51,8 @@ private struct MeHostView: View {
     }
 
     private var appVersionLabel: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.5"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "19"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.1"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "20"
         return "v\(short) (\(build))"
     }
 
@@ -409,7 +409,8 @@ private struct BackupSettingsView: View {
                     do {
                         let data = try library.exportBackupJSON(
                             subscriptions: pluginManager.subscriptions,
-                            settings: settings.snapshot()
+                            settings: settings.snapshot(),
+                            pluginSnapshot: pluginManager.exportPluginSnapshot()
                         )
                         exportDocument = BackupJSONDocument(data: data)
                         showExporter = true
@@ -460,18 +461,20 @@ private struct BackupSettingsView: View {
             guard case .success(let urls) = result, let url = urls.first else { return }
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let summary = try library.importBackupJSON(data, pluginManager: pluginManager, settings: settings)
-                message = String(
-                    format: NSLocalizedString("settings.backup.import_ok", comment: ""),
-                    summary.liked,
-                    summary.sheets,
-                    summary.historyCount,
-                    summary.subs
-                )
-            } catch {
-                message = error.localizedDescription
+            Task {
+                do {
+                    let data = try Data(contentsOf: url)
+                    let summary = try await library.importBackupJSON(data, pluginManager: pluginManager, settings: settings)
+                    message = String(
+                        format: NSLocalizedString("settings.backup.import_ok", comment: ""),
+                        summary.liked,
+                        summary.sheets,
+                        summary.historyCount,
+                        summary.subs + summary.scripts
+                    )
+                } catch {
+                    message = error.localizedDescription
+                }
             }
         }
     }

@@ -107,7 +107,7 @@
 "music.mode.recommend" = "Playlists";
 "music.mode.rankings" = "Charts";
 "music.empty.title" = "No Music Plugins Installed";
-"music.empty.desc" = "Import a MusicFree-compatible JS plugin or JSON subscription link to browse playlists, charts, search, and stream music.";
+"music.empty.desc" = "Import MusicFree, LX Music, or Ceru (.crp) plugins or subscription links to browse playlists, charts, aggregate search, and stream music.";
 "music.import_plugin" = "Import Music Plugin";
 "music.unsupported" = "Enabled plugins do not support this feature yet. Add or enable another plugin in Plugin Manager.";
 "music.tags.title" = "Playlist Categories";
@@ -115,6 +115,8 @@
 "music.search.title" = "Music Search";
 "music.search.placeholder" = "Search songs, artists, albums, playlists";
 "music.search.hint" = "Enter a keyword to search";
+"music.search.aggregate" = "All Sources";
+"music.search.aggregate_scope" = "Aggregate Search Scope";
 "music.search.songs" = "Songs";
 "music.search.albums" = "Albums";
 "music.search.artists" = "Artists";
@@ -139,9 +141,9 @@
 "plugins.title" = "Music Plugins";
 "plugins.manage" = "Manage Plugins";
 "plugins.installed" = "Installed Plugins";
-"plugins.empty_hint" = "Supports single .js plugin links, MusicFree .json subscription links, or local .js files.";
+"plugins.empty_hint" = "Supports MusicFree (.js/.json), LX Music (.js), and Ceru (.crp/.js) plugin URLs or local files.";
 "plugins.import_url" = "Import from URL";
-"plugins.import_url.hint" = "Supports a direct .js plugin URL or a .json subscription list containing a plugins array.";
+"plugins.import_url.hint" = "Supports direct .js / .cjs / .crp plugin URLs or .json subscription lists containing a plugins array.";
 "plugins.import_file" = "Import Local File";
 "plugins.import_submit" = "Import";
 "plugins.save_subscription" = "Also save as subscription";
@@ -161,6 +163,12 @@
 "plugins.cap.sheets" = "Playlists";
 "plugins.cap.rankings" = "Charts";
 "plugins.cap.lyrics" = "Lyrics";
+"plugins.cap.comments" = "Comments";
+"plugins.role.resolver" = "Resolver";
+"plugins.routing.section" = "Playback Resolver Routing";
+"plugins.routing.default_resolver" = "Default Resolver";
+"plugins.routing.auto" = "Auto";
+"plugins.routing.cross_fallback" = "Cross-Source Smart Fallback";
 "plugins.progress.fetching" = "Resolving plugin links...";
 "plugins.progress.item" = "Importing (%d/%d): %@";
 "plugins.progress.done" = "Completed (%d/%d)";
@@ -217,7 +225,7 @@
 "settings.language.system_hint" = "iOS Settings";
 "settings.backup.title" = "Backup & Restore";
 "settings.backup.subtitle" = "Export or import favorites, subscriptions & settings";
-"settings.backup.hint" = "Includes settings, liked songs, starred playlists, local history, and plugin subscriptions (Ximalaya credentials are excluded).";
+"settings.backup.hint" = "Includes settings, liked songs, starred playlists, local history, installed music plugin scripts, routing config, and subscriptions (Ximalaya credentials are excluded).";
 "settings.backup.export" = "Export Backup (.json)";
 "settings.backup.import" = "Restore from Backup (.json)";
 "settings.backup.export_ok" = "Backup exported successfully.";
@@ -226,3 +234,21 @@
 "settings.about.links" = "Project Links";
 "settings.about.upstream" = "Upstream Repository (marckuku/listen-time)";
 "settings.about.ios_repo" = "iOS Port Fork (gueeeest/listen-time)";
+
+"comments.title" = "Comments";
+"comments.title_count" = "Comments (%d)";
+"comments.reviews_short" = "Reviews";
+"comments.album_reviews" = "Album Reviews";
+"comments.sort.hot" = "Hot";
+"comments.sort.newest" = "Newest";
+"comments.empty" = "No comments yet";
+"comments.rating_count" = "%d ratings";
+"comments.total_count" = "%d reviews";
+"comments.anonymous" = "Anonymous";
+"comments.featured_badge" = "Featured";
+"comments.view_replies" = "View %d replies";
+"comments.replies_title" = "Replies";
+"comments.compose_placeholder" = "Write a comment...";
+"comments.send" = "Send";
+"comments.login_to_post" = "Sign in to Ximalaya to post or like comments";
+"comments.music_unsupported" = "This plugin does not support song comments";

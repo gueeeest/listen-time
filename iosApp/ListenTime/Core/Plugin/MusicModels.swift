@@ -176,9 +176,34 @@ extension Dictionary where Key == String, Value == JSONValue {
 
 let reportedMusicFreeVersion = "0.6.2"
 
+enum PluginProtocol: String, Codable, Equatable, CaseIterable {
+    case musicFree = "musicfree"
+    case lx = "lx"
+    case ceru = "ceru"
+
+    var badgeLabel: String {
+        switch self {
+        case .musicFree: return "MusicFree"
+        case .lx: return "LX"
+        case .ceru: return "Ceru"
+        }
+    }
+}
+
+enum PluginRole: String, Codable, Equatable {
+    case catalog = "catalog"
+    case resolver = "resolver"
+}
+
+struct PluginUpdateAlert: Codable, Equatable {
+    let log: String
+    let updateUrl: String?
+}
+
 enum PluginErrorReason: String, Codable, Equatable {
     case cannotParse = "cannot_parse"
     case versionNotMatch = "version_not_match"
+    case unsupportedDesktop = "unsupported_desktop"
 }
 
 struct PluginVariable: Codable, Equatable, Hashable, Identifiable {
@@ -202,9 +227,84 @@ struct PluginInfo: Codable, Equatable {
     let hash: String
     let error: PluginErrorReason?
     let message: String?
+    let protocolType: PluginProtocol
+    let role: PluginRole
+    let displayName: String
+    let resolverSources: [String: [String]]
+    let providerNames: [String: String]
+    let updateAlert: PluginUpdateAlert?
+
+    init(
+        platform: String,
+        version: String?,
+        appVersion: String?,
+        author: String?,
+        description: String?,
+        srcUrl: String?,
+        methods: [String],
+        variables: [PluginVariable],
+        declared: [String: JSONValue],
+        hash: String,
+        error: PluginErrorReason?,
+        message: String?,
+        protocolType: PluginProtocol = .musicFree,
+        role: PluginRole = .catalog,
+        displayName: String? = nil,
+        resolverSources: [String: [String]] = [:],
+        providerNames: [String: String] = [:],
+        updateAlert: PluginUpdateAlert? = nil
+    ) {
+        self.platform = platform
+        self.version = version
+        self.appVersion = appVersion
+        self.author = author
+        self.description = description
+        self.srcUrl = srcUrl
+        self.methods = methods
+        self.variables = variables
+        self.declared = declared
+        self.hash = hash
+        self.error = error
+        self.message = message
+        self.protocolType = protocolType
+        self.role = role
+        let trimmedName = (displayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.displayName = trimmedName.isEmpty ? platform : trimmedName
+        self.resolverSources = resolverSources
+        self.providerNames = providerNames
+        self.updateAlert = updateAlert
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let platform = try c.decode(String.self, forKey: .platform)
+        self.platform = platform
+        self.version = try c.decodeIfPresent(String.self, forKey: .version)
+        self.appVersion = try c.decodeIfPresent(String.self, forKey: .appVersion)
+        self.author = try c.decodeIfPresent(String.self, forKey: .author)
+        self.description = try c.decodeIfPresent(String.self, forKey: .description)
+        self.srcUrl = try c.decodeIfPresent(String.self, forKey: .srcUrl)
+        self.methods = try c.decodeIfPresent([String].self, forKey: .methods) ?? []
+        self.variables = try c.decodeIfPresent([PluginVariable].self, forKey: .variables) ?? []
+        self.declared = try c.decodeIfPresent([String: JSONValue].self, forKey: .declared) ?? [:]
+        self.hash = try c.decodeIfPresent(String.self, forKey: .hash) ?? ""
+        self.error = try c.decodeIfPresent(PluginErrorReason.self, forKey: .error)
+        self.message = try c.decodeIfPresent(String.self, forKey: .message)
+        self.protocolType = try c.decodeIfPresent(PluginProtocol.self, forKey: .protocolType) ?? .musicFree
+        self.role = try c.decodeIfPresent(PluginRole.self, forKey: .role) ?? .catalog
+        let decodedDisplay = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.displayName = decodedDisplay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? platform : decodedDisplay
+        self.resolverSources = try c.decodeIfPresent([String: [String]].self, forKey: .resolverSources) ?? [:]
+        self.providerNames = try c.decodeIfPresent([String: String].self, forKey: .providerNames) ?? [:]
+        self.updateAlert = try c.decodeIfPresent(PluginUpdateAlert.self, forKey: .updateAlert)
+    }
 
     var usable: Bool {
         error == nil && !platform.isEmpty
+    }
+
+    var name: String {
+        displayName.isEmpty ? platform : displayName
     }
 
     var methodSet: Set<String> {
@@ -239,6 +339,10 @@ struct InstalledPlugin: Identifiable, Equatable {
 
     var id: String { info.platform }
     var platform: String { info.platform }
+    var displayName: String { info.name }
+    var protocolType: PluginProtocol { info.protocolType }
+    var isCatalog: Bool { info.role == .catalog }
+    var isResolver: Bool { info.role == .resolver }
     var enabled: Bool { !meta.disabled && info.usable }
 
     func supportsMethod(_ method: String) -> Bool {
@@ -246,10 +350,25 @@ struct InstalledPlugin: Identifiable, Equatable {
     }
 
     func supportsSearch(_ type: MusicSearchType) -> Bool {
-        guard enabled && supportsMethod("search") else { return false }
+        guard enabled && isCatalog && supportsMethod("search") else { return false }
         let declaredKeys = info.declared["supportedSearchType"]?.arrayValue?.compactMap { $0.strictString } ?? []
         return declaredKeys.isEmpty || declaredKeys.contains(type.rawValue)
     }
+
+    func matchesPlatformKey(_ targetKey: String) -> Bool {
+        inferPluginPlatformKeys(self).contains(targetKey)
+    }
+}
+
+struct MusicComment: Identifiable, Equatable {
+    let id: String
+    let nickName: String
+    let avatar: String?
+    let comment: String
+    let like: Int64?
+    let createAt: Int64?
+    let location: String?
+    let replies: [MusicComment]
 }
 
 struct PluginSubscription: Codable, Identifiable, Equatable, Hashable {
@@ -600,4 +719,173 @@ private func stripInlineWordTokens(_ raw: String) -> String {
         value = bareRegex.stringByReplacingMatches(in: value, range: range, withTemplate: "")
     }
     return value.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+// MARK: - Open Multi-Protocol Platform Normalization & Cross-Source Matching (v0.2.5+)
+
+func normalizePlatformKey(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !trimmed.isEmpty else {
+        return nil
+    }
+    var clean = trimmed
+    if clean.hasPrefix("ceru.") { clean = String(clean.dropFirst(5)) }
+    if clean.hasPrefix("lx:") { clean = String(clean.dropFirst(3)) }
+    clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty else { return nil }
+
+    if clean == "wy" || clean.contains("netease") || clean.contains("cloudmusic") || clean.contains("网易") { return "wy" }
+    if clean == "tx" || clean == "qq" || clean.contains("qq音乐") || clean.contains("qqmusic") || clean.contains("腾讯") { return "tx" }
+    if clean == "kg" || clean.contains("kugou") || clean.contains("酷狗") { return "kg" }
+    if clean == "kw" || clean.contains("kuwo") || clean.contains("酷我") { return "kw" }
+    if clean == "mg" || clean.contains("migu") || clean.contains("咪咕") { return "mg" }
+    if clean == "qs" || clean.contains("qishui") || clean.contains("soda") || clean.contains("汽水") { return "qs" }
+    if clean == "bili" || clean.contains("bilibili") || clean.contains("b站") || clean.contains("哔哩") { return "bili" }
+    if clean == "yt" || clean.contains("youtube") || clean.contains("ytmusic") { return "yt" }
+    if clean == "bd" || clean.contains("baidu") || clean.contains("千千") { return "bd" }
+    if clean == "xm" || clean.contains("xiami") || clean.contains("虾米") { return "xm" }
+    if clean.contains("5sing") { return "5sing" }
+    if clean == "maoer" || clean.contains("missevan") || clean.contains("猫耳") { return "maoer" }
+    if clean.contains("soundcloud") { return "soundcloud" }
+    if clean.contains("spotify") { return "spotify" }
+    if clean.contains("applemusic") || clean.contains("apple_music") { return "apple" }
+    if clean.contains("joox") { return "joox" }
+    return clean.replacingOccurrences(of: #"\s+"#, with: "_", options: .regularExpression)
+}
+
+func inferMusicPlatformKey(song: MusicItem, plugin: InstalledPlugin? = nil) -> String? {
+    let ceruRefProvider = song.raw.object("_ceruRef")?.nonEmptyText("providerId")
+    let explicit = song.raw.nonEmptyText("_lxSource")
+        ?? song.raw.nonEmptyText("source")
+        ?? song.raw.nonEmptyText("_ceruProviderId")
+        ?? ceruRefProvider
+    if let key = normalizePlatformKey(explicit) { return key }
+    if let plugin, let key = inferPluginPlatformKey(plugin) { return key }
+    return normalizePlatformKey(song.platform)
+}
+
+func inferPluginPlatformKey(_ plugin: InstalledPlugin) -> String? {
+    if plugin.info.providerNames.count == 1, let first = plugin.info.providerNames.keys.first,
+       let key = normalizePlatformKey(first) {
+        return key
+    }
+    if plugin.info.resolverSources.count == 1, let first = plugin.info.resolverSources.keys.first,
+       let key = normalizePlatformKey(first) {
+        return key
+    }
+    return normalizePlatformKey(plugin.platform) ?? normalizePlatformKey(plugin.displayName)
+}
+
+func inferPluginPlatformKeys(_ plugin: InstalledPlugin) -> Set<String> {
+    var keys = Set<String>()
+    for k in plugin.info.resolverSources.keys {
+        if let norm = normalizePlatformKey(k) { keys.insert(norm) }
+    }
+    for k in plugin.info.providerNames.keys {
+        if let norm = normalizePlatformKey(k) { keys.insert(norm) }
+    }
+    if keys.isEmpty, let single = inferPluginPlatformKey(plugin) {
+        keys.insert(single)
+    }
+    return keys
+}
+
+func isPrivateOrDirectTrack(_ song: MusicItem) -> Bool {
+    if let ref = song.raw.object("_ceruRef") {
+        if ref.nonEmptyText("connectionId") != nil { return true }
+        if ref.nonEmptyText("scope") == "private" { return true }
+    }
+    let source = song.raw.nonEmptyText("source")?.lowercased()
+    return source == "local" || source == "private"
+}
+
+func splitMusicArtists(_ artist: String) -> [String] {
+    let regex = try? NSRegularExpression(pattern: #"&|\u3001|/|,|\uFF0C|\s+x\s+|\b(?:feat|ft)\."#, options: [.caseInsensitive])
+    let replaced: String
+    if let regex {
+        let range = NSRange(artist.startIndex..., in: artist)
+        replaced = regex.stringByReplacingMatches(in: artist, range: range, withTemplate: "\n")
+    } else {
+        replaced = artist
+    }
+    let trimChars = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "()[]（）"))
+    var seen = Set<String>()
+    var out: [String] = []
+    for part in replaced.components(separatedBy: "\n") {
+        let cleaned = part.trimmingCharacters(in: trimChars)
+        guard !cleaned.isEmpty else { continue }
+        let key = cleaned.folding(options: [.caseInsensitive, .widthInsensitive], locale: .current)
+        if seen.insert(key).inserted {
+            out.append(cleaned)
+        }
+    }
+    return out
+}
+
+func scoreTrackMatch(target: MusicItem, candidate: MusicItem) -> Double {
+    let targetTitle = normalizeMatchText(target.title)
+    let candTitle = normalizeMatchText(candidate.title)
+    guard !targetTitle.isEmpty, !candTitle.isEmpty else { return 0 }
+    let titleSim = diceBigramSimilarity(targetTitle, candTitle)
+    guard titleSim >= 0.45 else { return 0 }
+
+    let targetArtists = splitMusicArtists(target.artist).map(normalizeMatchText).filter { !$0.isEmpty }
+    let candArtists = splitMusicArtists(candidate.artist).map(normalizeMatchText).filter { !$0.isEmpty }
+
+    let artistSim: Double
+    if targetArtists.isEmpty {
+        artistSim = 0.7
+    } else if candArtists.isEmpty {
+        artistSim = 0
+    } else {
+        var pairMax: Double = 0
+        for ta in targetArtists {
+            for ca in candArtists {
+                let sim: Double
+                if ta == ca { sim = 1.0 }
+                else if ta.contains(ca) || ca.contains(ta) { sim = 0.85 }
+                else { sim = diceBigramSimilarity(ta, ca) }
+                if sim > pairMax { pairMax = sim }
+            }
+        }
+        let joinedSim = diceBigramSimilarity(targetArtists.joined(), candArtists.joined())
+        artistSim = max(pairMax, joinedSim)
+    }
+
+    var score = targetArtists.isEmpty ? titleSim * 0.85 : (titleSim * 0.6 + artistSim * 0.4)
+    if target.durationSeconds > 0 && candidate.durationSeconds > 0 {
+        let delta = abs(target.durationSeconds - candidate.durationSeconds)
+        if delta <= 5 { score += 0.2 }
+        else if delta <= 12 { score += 0.08 }
+        else if delta > 40 { score -= 0.35 }
+    }
+    return score
+}
+
+private func normalizeMatchText(_ raw: String) -> String {
+    raw.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+        .filter { !$0.isWhitespace && !$0.isPunctuation && !$0.isSymbol }
+}
+
+private func diceBigramSimilarity(_ a: String, _ b: String) -> Double {
+    if a == b { return 1.0 }
+    let aChars = Array(a)
+    let bChars = Array(b)
+    if aChars.isEmpty || bChars.isEmpty { return 0 }
+    if aChars.count == 1 || bChars.count == 1 {
+        return (a.contains(b) || b.contains(a)) ? 0.7 : 0
+    }
+    var counts: [String: Int] = [:]
+    for i in 0..<(aChars.count - 1) {
+        let bg = String([aChars[i], aChars[i + 1]])
+        counts[bg, default: 0] += 1
+    }
+    var overlap = 0
+    for i in 0..<(bChars.count - 1) {
+        let bg = String([bChars[i], bChars[i + 1]])
+        if let c = counts[bg], c > 0 {
+            counts[bg] = c - 1
+            overlap += 1
+        }
+    }
+    return (2.0 * Double(overlap)) / Double((aChars.count - 1) + (bChars.count - 1))
 }

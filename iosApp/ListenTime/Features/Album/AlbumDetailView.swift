@@ -216,6 +216,13 @@ private struct AlbumDetailContent: View {
                     .buttonStyle(.bordered)
                     .disabled(subBusy)
                 }
+
+                NavigationLink {
+                    AlbumReviewsView(albumId: detail.album.id, albumTitle: detail.album.title)
+                } label: {
+                    Label(NSLocalizedString("comments.reviews_short", comment: ""), systemImage: "bubble.left.and.bubble.right")
+                }
+                .buttonStyle(.bordered)
             }
         }
         .padding(.vertical, 4)

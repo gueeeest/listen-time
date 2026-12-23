@@ -10,6 +10,7 @@ struct PlayerSheetView: View {
     @State private var scrubPosition: Double = 0
     @State private var showTranscript = false
     @State private var showLyrics = false
+    @State private var showComments = false
     @State private var showQueue = false
     @State private var transcriptText: String?
     @State private var loadingTranscript = false
@@ -68,6 +69,15 @@ struct PlayerSheetView: View {
                     .environmentObject(env)
                     .environmentObject(player)
             }
+            .sheet(isPresented: $showComments) {
+                if player.activeKind == .audiobook, let track = player.currentTrack {
+                    TrackCommentsSheet(trackId: track.id, trackTitle: track.title)
+                        .environmentObject(env)
+                } else if player.activeKind == .music, let song = player.currentSong {
+                    MusicCommentsSheet(song: song)
+                        .environmentObject(env)
+                }
+            }
             .sheet(isPresented: $showQueue) {
                 QueueModalView()
                     .environmentObject(player)
@@ -104,7 +114,11 @@ struct PlayerSheetView: View {
                     .lineLimit(2)
                 HStack(spacing: 6) {
                     if let badge = item.platformBadge, !badge.isEmpty {
-                        Text(badge)
+                        let resolverLabel = player.activeResolverPlatform.flatMap {
+                            env.pluginManager.installedPlugin(for: $0)?.displayName
+                        }
+                        let sourceName = env.pluginManager.installedPlugin(for: badge)?.displayName ?? badge
+                        Text(resolverLabel != nil ? "\(sourceName) · \(resolverLabel!)" : sourceName)
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
@@ -231,6 +245,17 @@ struct PlayerSheetView: View {
                 .frame(maxWidth: .infinity)
             }
 
+            Button {
+                showComments = true
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                    Text(NSLocalizedString("comments.title", comment: ""))
+                        .font(.caption2)
+                }
+                .frame(maxWidth: .infinity)
+            }
+
             queueButton
         }
         .buttonStyle(.plain)
@@ -239,7 +264,7 @@ struct PlayerSheetView: View {
     }
 
     private var musicAccessoryControls: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 12) {
             Menu {
                 ForEach(qualities, id: \.0) { code, label in
                     Button {
@@ -249,6 +274,44 @@ struct PlayerSheetView: View {
                             Text(label)
                             if player.musicQuality == code {
                                 Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+                if let song = player.currentSong {
+                    let resolvers = env.musicCatalog.availableResolvers(for: song)
+                    if !resolvers.isEmpty {
+                        Divider()
+                        Button {
+                            player.switchSongResolver(nil)
+                        } label: {
+                            HStack {
+                                Text(NSLocalizedString("plugins.routing.auto", comment: ""))
+                                if env.musicCatalog.songResolverOverride(songKey: song.key) == nil {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        Button {
+                            player.switchSongResolver(ResolverRoutingConfig.routeOwn)
+                        } label: {
+                            HStack {
+                                Text(NSLocalizedString("plugins.alt.none", comment: ""))
+                                if env.musicCatalog.songResolverOverride(songKey: song.key) == ResolverRoutingConfig.routeOwn {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        ForEach(resolvers) { res in
+                            Button {
+                                player.switchSongResolver(res.platform)
+                            } label: {
+                                HStack {
+                                    Text("\(res.displayName) (\(res.protocolType.badgeLabel))")
+                                    if env.musicCatalog.songResolverOverride(songKey: song.key) == res.platform {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
                             }
                         }
                     }
@@ -272,6 +335,17 @@ struct PlayerSheetView: View {
                 VStack(spacing: 4) {
                     Image(systemName: "quote.bubble")
                     Text(NSLocalizedString("music.lyrics", comment: ""))
+                        .font(.caption2)
+                }
+                .frame(maxWidth: .infinity)
+            }
+
+            Button {
+                showComments = true
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                    Text(NSLocalizedString("comments.title", comment: ""))
                         .font(.caption2)
                 }
                 .frame(maxWidth: .infinity)
@@ -494,7 +568,7 @@ private struct LyricSearchSheet: View {
                         HStack(spacing: 8) {
                             ForEach(targets) { target in
                                 DiscoverPillChip(
-                                    title: target.platform,
+                                    title: target.displayName,
                                     selected: selectedTarget?.id == target.id
                                 ) {
                                     selectedTarget = target

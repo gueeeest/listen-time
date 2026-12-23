@@ -1,9 +1,25 @@
 import Combine
 import Foundation
 
-/// Manages installed MusicFree plugins, per-platform settings, and plugin subscriptions on iOS.
-/// Mirrors Android's `PluginManager.kt` rules: atomic index storage, lazy JSContext mounting,
-/// `.js` & `.json` subscription URL resolution, local file import, version comparison, variables & alternatives.
+/// Global playback resolver routing config across MusicFree, LX, and Ceru plugins.
+struct ResolverRoutingConfig: Codable, Equatable {
+    /// Preferred external resolver plugin platform ID when no per-source route is set.
+    var defaultResolver: String? = nil
+    /// Canonical source key (e.g. "wy", "tx", "kg") -> resolver plugin platform ID (or "own").
+    var sourceRoutes: [String: String] = [:]
+    /// Automatically search & play from another enabled catalog plugin when all same-source resolvers fail.
+    var crossSourceFallback: Bool = true
+
+    static let routeOwn = "own"
+}
+
+/// Exportable plugin bundle for backup/restore (index metadata + raw plugin script files).
+struct PluginBackupSnapshot: Codable {
+    let scripts: [String: String]
+    let routing: ResolverRoutingConfig?
+}
+
+/// Manages installed MusicFree, LX Music, and Ceru v2/v3 plugins, resolver routing, and subscriptions.
 @MainActor
 final class PluginManager: ObservableObject {
     private static let maxSourceBytes = 8 * 1024 * 1024
@@ -18,6 +34,7 @@ final class PluginManager: ObservableObject {
         let plugins: [StoredRecord]
         let meta: [String: PluginMeta]
         let subscriptions: [PluginSubscription]
+        let routing: ResolverRoutingConfig?
     }
 
     let runtime = MusicFreeJSRuntime()
@@ -30,6 +47,7 @@ final class PluginManager: ObservableObject {
 
     @Published private(set) var plugins: [InstalledPlugin] = []
     @Published private(set) var subscriptions: [PluginSubscription] = []
+    @Published private(set) var routing: ResolverRoutingConfig = ResolverRoutingConfig()
     @Published private(set) var isStarted = false
     @Published private(set) var installProgress: InstallProgressState?
 
@@ -51,6 +69,14 @@ final class PluginManager: ObservableObject {
         plugins.filter { $0.enabled }
     }
 
+    var enabledCatalogPlugins: [InstalledPlugin] {
+        plugins.filter { $0.enabled && $0.isCatalog }
+    }
+
+    var enabledResolverPlugins: [InstalledPlugin] {
+        plugins.filter { $0.enabled && $0.supportsMethod("getMediaSource") }
+    }
+
     func installedPlugin(for platform: String) -> InstalledPlugin? {
         plugins.first { $0.platform == platform }
     }
@@ -69,11 +95,36 @@ final class PluginManager: ObservableObject {
             return nil
         }
         let capturedVars = metas[platform]?.variables ?? [:]
-        let newHost = runtime.makeHost(code: code) {
+        let newHost = runtime.makeHost(
+            code: code,
+            protocolType: record.info.protocolType,
+            storageKey: record.info.platform
+        ) {
             capturedVars
         }
         hosts[record.file] = newHost
         return newHost
+    }
+
+    // MARK: - Routing Configuration
+
+    func setDefaultResolver(_ platform: String?) {
+        routing.defaultResolver = platform?.isEmpty == true ? nil : platform
+        saveIndexToDisk()
+    }
+
+    func setSourceRoute(sourceKey: String, resolverPlatform: String?) {
+        if let resolverPlatform, !resolverPlatform.isEmpty {
+            routing.sourceRoutes[sourceKey] = resolverPlatform
+        } else {
+            routing.sourceRoutes.removeValue(forKey: sourceKey)
+        }
+        saveIndexToDisk()
+    }
+
+    func setCrossSourceFallback(_ enabled: Bool) {
+        routing.crossSourceFallback = enabled
+        saveIndexToDisk()
     }
 
     // MARK: - Install & Subscriptions
@@ -206,6 +257,10 @@ final class PluginManager: ObservableObject {
         }
         records.removeAll { $0.info.platform == platform }
         metas.removeValue(forKey: platform)
+        if routing.defaultResolver == platform {
+            routing.defaultResolver = nil
+        }
+        routing.sourceRoutes = routing.sourceRoutes.filter { $0.value != platform }
         publish()
         saveIndexToDisk()
     }
@@ -229,6 +284,34 @@ final class PluginManager: ObservableObject {
         saveIndexToDisk()
     }
 
+    // MARK: - Backup / Restore of Installed Plugin Scripts
+
+    func exportPluginSnapshot() -> PluginBackupSnapshot {
+        var scripts: [String: String] = [:]
+        for rec in records {
+            let fileURL = folderURL.appendingPathComponent(rec.file)
+            if let code = try? String(contentsOf: fileURL, encoding: .utf8) {
+                scripts[rec.info.platform] = code
+            }
+        }
+        return PluginBackupSnapshot(scripts: scripts, routing: routing)
+    }
+
+    func restorePluginSnapshot(_ snapshot: PluginBackupSnapshot) async -> Int {
+        var restoredCount = 0
+        for (platform, code) in snapshot.scripts {
+            let res = await installCode(code, source: platform)
+            if case .installed = res {
+                restoredCount += 1
+            }
+        }
+        if let restoredRouting = snapshot.routing {
+            routing = restoredRouting
+            saveIndexToDisk()
+        }
+        return restoredCount
+    }
+
     // MARK: - Private Helpers
 
     private func resolveLink(_ link: String, failures: inout [InstallResult]) async -> [String] {
@@ -243,10 +326,9 @@ final class PluginManager: ObservableObject {
                 return []
             }
             return extractPluginUrls(fromJsonText: text, source: link, failures: &failures)
-        } else if cleanPath.hasSuffix(".js") {
+        } else if cleanPath.hasSuffix(".js") || cleanPath.hasSuffix(".crp") || cleanPath.hasSuffix(".cjs") {
             return [link]
         } else {
-            // Also tolerate URLs without extension by fetching and inspecting whether it's JSON or JS.
             guard let text = await fetchText(from: link) else {
                 failures.append(.failed(reason: .badLink, source: link))
                 return []
@@ -257,7 +339,6 @@ final class PluginManager: ObservableObject {
                 let urls = extractPluginUrls(fromJsonText: text, source: link, failures: &probeFailures)
                 if !urls.isEmpty { return urls }
             }
-            // Attempt direct JS install via link
             return [link]
         }
     }
@@ -282,15 +363,16 @@ final class PluginManager: ObservableObject {
     }
 
     private func installCode(_ code: String, source: String) async -> InstallResult {
-        let probe = runtime.makeHost(code: code) { [:] }
+        let detectedProtocol = runtime.detectProtocol(code: code)
+        let probe = runtime.makeHost(code: code, protocolType: detectedProtocol, storageKey: nil) { [:] }
         let info = await probe.load()
         await probe.close()
 
-        guard !info.platform.isEmpty else {
+        guard info.usable, !info.platform.isEmpty else {
             return .failed(reason: .cannotParse, source: source)
         }
         if records.contains(where: { $0.info.hash == info.hash }) {
-            return .alreadyInstalled(platform: info.platform, version: info.version)
+            return .alreadyInstalled(platform: info.displayName, version: info.version)
         }
         let existing = records.filter { $0.info.platform == info.platform }
         if existing.contains(where: { Self.compareVersions($0.info.version, info.version) > 0 }) {
@@ -315,9 +397,13 @@ final class PluginManager: ObservableObject {
             let nextOrder = (metas.values.map(\.order).max() ?? -1) + 1
             metas[info.platform] = PluginMeta(order: nextOrder)
         }
+        // Auto-promote the first installed external resolver (LX / Ceru resolver) as default resolver if none is set.
+        if info.role == .resolver && routing.defaultResolver == nil && info.methodSet.contains("getMediaSource") {
+            routing.defaultResolver = info.platform
+        }
         publish()
         saveIndexToDisk()
-        return .installed(platform: info.platform, version: info.version)
+        return .installed(platform: info.displayName, version: info.version)
     }
 
     private func closeHosts(for platform: String) async {
@@ -348,6 +434,7 @@ final class PluginManager: ObservableObject {
             records = []
             metas = [:]
             subscriptions = []
+            routing = ResolverRoutingConfig()
             return
         }
         records = decoded.plugins.filter { rec in
@@ -355,10 +442,17 @@ final class PluginManager: ObservableObject {
         }
         metas = decoded.meta
         subscriptions = decoded.subscriptions
+        routing = decoded.routing ?? ResolverRoutingConfig()
     }
 
     private func saveIndexToDisk() {
-        let index = StoredIndex(version: 1, plugins: records, meta: metas, subscriptions: subscriptions)
+        let index = StoredIndex(
+            version: 2,
+            plugins: records,
+            meta: metas,
+            subscriptions: subscriptions,
+            routing: routing
+        )
         do {
             try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(index)
