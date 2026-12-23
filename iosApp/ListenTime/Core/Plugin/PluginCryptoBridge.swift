@@ -127,7 +127,8 @@ enum PluginCryptoBridge {
             guard createStatus == kCCSuccess, let cryptor else { return nil }
             defer { CCCryptorRelease(cryptor) }
 
-            var out = Data(count: data.count + kCCBlockSizeAES128)
+            let outCapacity = data.count + kCCBlockSizeAES128
+            var out = Data(count: outCapacity)
             var outMoved = 0
             let updateStatus = out.withUnsafeMutableBytes { outPtr in
                 data.withUnsafeBytes { inPtr in
@@ -136,7 +137,7 @@ enum PluginCryptoBridge {
                         inPtr.baseAddress,
                         data.count,
                         outPtr.baseAddress,
-                        out.count,
+                        outCapacity,
                         &outMoved
                     )
                 }

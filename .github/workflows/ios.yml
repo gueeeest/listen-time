@@ -30,7 +30,7 @@ on:
       runner:
         description: 'GitHub macOS runner label'
         required: false
-        default: 'macos-15-intel'
+        default: 'macos-26-intel'
         type: choice
         options:
           - macos-15-intel
@@ -48,7 +48,7 @@ jobs:
   kmp-and-ios:
     # Default to Intel macOS pool to avoid GitHub's arm64 macOS queue capacity cancellations.
     # Cross-compiles the exact same arm64 iOS device XCFramework and unsigned arm64 IPA.
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     steps:
       - uses: actions/checkout@v7
         with:

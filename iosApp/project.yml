@@ -41,3 +41,4 @@ targets:
         OTHER_LDFLAGS:
           - "$(inherited)"
           - "-ObjC"
+          - "-lz"
